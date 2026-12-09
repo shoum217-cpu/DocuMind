@@ -1,0 +1,322 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Plus,
+  ArrowUp,
+  Image as ImageIcon,
+  FileText,
+  X,
+  Paperclip,
+} from 'lucide-react';
+import './AskInputBox.css';
+
+// Structured upload options so extra document formats (e.g. .docx, .txt, .md) can be added easily later.
+const UPLOAD_OPTIONS = [
+  {
+    id: 'images',
+    label: 'Upload Images',
+    hint: 'PNG, JPG, JPEG',
+    accept: '.png,.jpg,.jpeg,image/png,image/jpeg',
+    kind: 'image',
+    icon: ImageIcon,
+  },
+  {
+    id: 'documents',
+    label: 'Upload Documents',
+    hint: 'PDF files',
+    accept: '.pdf,application/pdf',
+    kind: 'document',
+    icon: FileText,
+  },
+];
+
+const MAX_TEXTAREA_HEIGHT = 180;
+
+function formatFileSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export default function AskInputBox({
+  value,
+  onChange,
+  onSubmitPrompt,
+  inputRef: externalRef,
+}) {
+  const [attachments, setAttachments] = useState([]);
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+
+  const internalTextareaRef = useRef(null);
+  const textareaRef = externalRef || internalTextareaRef;
+  const menuContainerRef = useRef(null);
+  const fileInputRefs = useRef({});
+  const attachmentsRef = useRef([]);
+
+  attachmentsRef.current = attachments;
+
+  // Auto-expand textarea cleanly up to MAX_TEXTAREA_HEIGHT
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY =
+      el.scrollHeight > MAX_TEXTAREA_HEIGHT ? 'auto' : 'hidden';
+  }, [value, textareaRef]);
+
+  // Close dropdown on outside click or Escape
+  useEffect(() => {
+    if (!isMenuOpen) return undefined;
+
+    const handleClickOutside = (event) => {
+      if (
+        menuContainerRef.current &&
+        !menuContainerRef.current.contains(event.target)
+      ) {
+        setIsMenuOpen(false);
+      }
+    };
+
+    const handleEscape = (event) => {
+      if (event.key === 'Escape') {
+        setIsMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isMenuOpen]);
+
+  // Revoke any remaining object URLs on unmount
+  useEffect(() => {
+    return () => {
+      attachmentsRef.current.forEach((item) => {
+        if (item.previewUrl) {
+          URL.revokeObjectURL(item.previewUrl);
+        }
+      });
+    };
+  }, []);
+
+  const handleOpenFilePicker = (optionId) => {
+    setIsMenuOpen(false);
+    const input = fileInputRefs.current[optionId];
+    if (input) {
+      input.value = '';
+      input.click();
+    }
+  };
+
+  const handleFileChange = (option, event) => {
+    const selectedFiles = Array.from(event.target.files || []);
+    if (selectedFiles.length === 0) return;
+
+    const nextItems = selectedFiles.map((file) => {
+      const isImage =
+        option.kind === 'image' || file.type.startsWith('image/');
+      return {
+        id: `${file.name}-${file.size}-${Date.now()}-${Math.random()
+          .toString(36)
+          .slice(2, 7)}`,
+        file,
+        name: file.name,
+        size: formatFileSize(file.size),
+        kind: isImage ? 'image' : 'document',
+        previewUrl: isImage ? URL.createObjectURL(file) : null,
+      };
+    });
+
+    setAttachments((prev) => [...prev, ...nextItems]);
+  };
+
+  const handleRemoveAttachment = (id) => {
+    setAttachments((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+      }
+      return prev.filter((item) => item.id !== id);
+    });
+  };
+
+  const canSend = value.trim().length > 0 || attachments.length > 0;
+
+  const handleSend = () => {
+    if (!canSend) return;
+    onSubmitPrompt({
+      text: value.trim(),
+      attachments: attachments.map(({ id, name, size, kind, file }) => ({
+        id,
+        name,
+        size,
+        kind,
+        file,
+      })),
+    });
+
+    attachments.forEach((item) => {
+      if (item.previewUrl) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+    });
+    setAttachments([]);
+    onChange('');
+  };
+
+  const handleKeyDown = (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      handleSend();
+    }
+  };
+
+  return (
+    <div className="ask-box">
+      {attachments.length > 0 && (
+        <div className="ask-box__attachments" aria-label="Attached files">
+          {attachments.map((item) => (
+            <div
+              key={item.id}
+              className={`ask-box__attachment ${
+                item.kind === 'image'
+                  ? 'ask-box__attachment--image'
+                  : 'ask-box__attachment--doc'
+              }`}
+            >
+              {item.kind === 'image' && item.previewUrl ? (
+                <img
+                  src={item.previewUrl}
+                  alt={item.name}
+                  className="ask-box__thumb"
+                />
+              ) : (
+                <span className="ask-box__file-icon" aria-hidden="true">
+                  <FileText size={15} />
+                </span>
+              )}
+
+              <div className="ask-box__file-info">
+                <span className="ask-box__file-name" title={item.name}>
+                  {item.name}
+                </span>
+                <span className="ask-box__file-size">{item.size}</span>
+              </div>
+
+              <button
+                type="button"
+                className="ask-box__remove-btn"
+                onClick={() => handleRemoveAttachment(item.id)}
+                aria-label={`Remove ${item.name}`}
+                title={`Remove ${item.name}`}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="ask-box__input-wrap">
+        <textarea
+          ref={textareaRef}
+          rows={1}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={handleKeyDown}
+          placeholder="Ask anything about your study material..."
+          aria-label="Ask anything about your study material"
+          className="ask-box__textarea"
+        />
+      </div>
+
+      <div className="ask-box__toolbar">
+        <div className="ask-box__left-actions" ref={menuContainerRef}>
+          <button
+            type="button"
+            className={`ask-box__plus-btn ${isMenuOpen ? 'is-open' : ''}`}
+            onClick={() => setIsMenuOpen((open) => !open)}
+            aria-label="Add study files"
+            aria-expanded={isMenuOpen}
+            aria-haspopup="menu"
+            title="Attach images or documents"
+          >
+            <Plus size={18} />
+          </button>
+
+          {attachments.length > 0 && (
+            <span className="ask-box__attach-count">
+              <Paperclip size={13} />
+              {attachments.length} {attachments.length === 1 ? 'file' : 'files'}
+            </span>
+          )}
+
+          {isMenuOpen && (
+            <div
+              className="ask-box__menu"
+              role="menu"
+              aria-label="Upload options"
+            >
+              {UPLOAD_OPTIONS.map((option) => {
+                const Icon = option.icon;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="menuitem"
+                    className="ask-box__menu-item"
+                    onClick={() => handleOpenFilePicker(option.id)}
+                  >
+                    <span className="ask-box__menu-icon">
+                      <Icon size={16} />
+                    </span>
+                    <span className="ask-box__menu-text">
+                      <span className="ask-box__menu-label">
+                        {option.label}
+                      </span>
+                      <span className="ask-box__menu-hint">{option.hint}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {UPLOAD_OPTIONS.map((option) => (
+            <input
+              key={option.id}
+              ref={(el) => {
+                fileInputRefs.current[option.id] = el;
+              }}
+              type="file"
+              accept={option.accept}
+              multiple
+              className="ask-box__hidden-input"
+              onChange={(e) => handleFileChange(option, e)}
+              tabIndex={-1}
+              aria-hidden="true"
+            />
+          ))}
+        </div>
+
+        <div className="ask-box__right-actions">
+          <span className="ask-box__hint">Enter to send</span>
+          <button
+            type="button"
+            className="ask-box__send-btn"
+            onClick={handleSend}
+            disabled={!canSend}
+            aria-label="Send study prompt"
+            title="Send"
+          >
+            <ArrowUp size={17} strokeWidth={2.2} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
