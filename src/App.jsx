@@ -1,0 +1,325 @@
+import { useEffect, useState } from 'react';
+import {
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from 'react-router-dom';
+import Sidebar from './components/Sidebar';
+import TopBar from './components/TopBar';
+import DocumentModal from './components/DocumentModal';
+import HomePage from './pages/HomePage';
+import DocumentsPage from './pages/DocumentsPage';
+import PinnedPage from './pages/PinnedPage';
+import ChatHistoryPage from './pages/ChatHistoryPage';
+import StudyMaterialsPage from './pages/StudyMaterialsPage';
+import SettingsPage from './pages/SettingsPage';
+import {
+  DEFAULT_SETTINGS,
+  SETTINGS_STORAGE_KEY,
+} from './config/appConfig';
+import { INITIAL_CHATS, INITIAL_DOCUMENTS } from './data/mockData';
+import './App.css';
+
+const ROUTE_TITLES = {
+  '/': '',
+  '/documents': 'My Documents',
+  '/pinned': 'Pinned',
+  '/history': 'Chat History',
+  '/materials': 'Study Materials',
+  '/settings': 'Settings',
+};
+
+function formatFileSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function loadSavedSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_SETTINGS;
+    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+function getSystemTheme() {
+  if (typeof window === 'undefined' || !window.matchMedia) return 'dark';
+  return window.matchMedia('(prefers-color-scheme: dark)').matches
+    ? 'dark'
+    : 'light';
+}
+
+export default function App() {
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 860 : false
+  );
+  const [isSidebarOpen, setIsSidebarOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth > 860 : true
+  );
+  const [settings, setSettings] = useState(loadSavedSettings);
+  const [systemTheme, setSystemTheme] = useState(getSystemTheme);
+  const [documents, setDocuments] = useState(INITIAL_DOCUMENTS);
+  const [chats, setChats] = useState(INITIAL_CHATS);
+  const [draftPrompt, setDraftPrompt] = useState('');
+  const [activeDoc, setActiveDoc] = useState(null);
+
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const resolvedTheme =
+    settings.theme === 'default' ? systemTheme : settings.theme;
+
+  // Listen to responsive sidebar breakpoint
+  useEffect(() => {
+    const mediaQuery = window.matchMedia('(max-width: 860px)');
+    const handleViewportChange = (event) => {
+      setIsMobile(event.matches);
+      setIsSidebarOpen(!event.matches);
+    };
+
+    mediaQuery.addEventListener('change', handleViewportChange);
+    return () => mediaQuery.removeEventListener('change', handleViewportChange);
+  }, []);
+
+  // Listen to OS color scheme changes for 'default' theme mode
+  useEffect(() => {
+    const colorQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    const handleSchemeChange = (event) => {
+      setSystemTheme(event.matches ? 'dark' : 'light');
+    };
+
+    colorQuery.addEventListener('change', handleSchemeChange);
+    return () => colorQuery.removeEventListener('change', handleSchemeChange);
+  }, []);
+
+  // Apply active theme, font size, and reduced-motion attributes to root element
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute('data-theme', resolvedTheme);
+    root.setAttribute('data-font-size', settings.fontSize);
+    root.setAttribute(
+      'data-reduced-motion',
+      settings.reducedMotion ? 'true' : 'false'
+    );
+  }, [resolvedTheme, settings.fontSize, settings.reducedMotion]);
+
+  // Persist settings to localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    } catch {
+      // Ignore storage quota or privacy-mode write errors
+    }
+  }, [settings]);
+
+  const handleUpdateSettings = (patch) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+  };
+
+  const pinnedCount =
+    documents.filter((d) => d.pinned).length +
+    chats.filter((c) => c.pinned).length;
+
+  const handleToggleDocPin = (docId) => {
+    setDocuments((prev) =>
+      prev.map((doc) =>
+        doc.id === docId ? { ...doc, pinned: !doc.pinned } : doc
+      )
+    );
+    setActiveDoc((prev) =>
+      prev && prev.id === docId ? { ...prev, pinned: !prev.pinned } : prev
+    );
+  };
+
+  const handleToggleChatPin = (chatId) => {
+    setChats((prev) =>
+      prev.map((chat) =>
+        chat.id === chatId ? { ...chat, pinned: !chat.pinned } : chat
+      )
+    );
+  };
+
+  const handleOpenDocument = (doc) => {
+    const updatedDoc = { ...doc, lastAccessed: 'Just now' };
+    setDocuments((prev) => [
+      updatedDoc,
+      ...prev.filter((item) => item.id !== doc.id),
+    ]);
+    setActiveDoc(updatedDoc);
+  };
+
+  const handleUploadDocuments = (files, { skipPostUploadAction = false } = {}) => {
+    const newDocs = files.map((file, index) => {
+      const isImage = file.type.startsWith('image/');
+      return {
+        id: `doc-${Date.now()}-${index}`,
+        name: file.name,
+        fileType: isImage ? 'Image' : 'PDF',
+        subject: 'Uploaded',
+        pages: 1,
+        size: formatFileSize(file.size),
+        lastAccessed: 'Just now',
+        pinned: Boolean(settings.autoPinUploads),
+        summary:
+          'Added to your local workspace. Full document indexing will be available once backend processing is connected.',
+      };
+    });
+    setDocuments((prev) => [...newDocs, ...prev]);
+
+    if (!skipPostUploadAction) {
+      if (
+        settings.defaultUploadBehaviour === 'Open preview after upload' &&
+        newDocs.length > 0
+      ) {
+        setActiveDoc(newDocs[0]);
+      } else if (
+        settings.defaultUploadBehaviour === 'Ask immediately after upload' &&
+        newDocs.length > 0
+      ) {
+        setDraftPrompt(`Help me review "${newDocs[0].name}": `);
+        navigate('/');
+      }
+    }
+  };
+
+  const handleSubmitStudyPrompt = ({ text, attachments }) => {
+    if (attachments.length > 0) {
+      handleUploadDocuments(
+        attachments.map((item) => item.file),
+        { skipPostUploadAction: true }
+      );
+    }
+
+    const titleText =
+      text ||
+      `Study session with ${attachments.map((item) => item.name).join(', ')}`;
+
+    const newEntry = {
+      id: `chat-${Date.now()}`,
+      title: titleText.length > 72 ? `${titleText.slice(0, 72)}...` : titleText,
+      documentName:
+        attachments.length > 0
+          ? attachments[0].name
+          : 'General Study Workspace',
+      updatedAt: 'Just now',
+      messageCount: 1,
+      pinned: false,
+      preview:
+        'Mock study prompt recorded in frontend state. Connect AI backend to generate responses.',
+    };
+
+    setChats((prev) => [newEntry, ...prev]);
+  };
+
+  const handleStudyWithDoc = (doc) => {
+    setDraftPrompt(`Help me understand key concepts from "${doc.name}": `);
+    navigate('/');
+  };
+
+  const pageTitle = ROUTE_TITLES[location.pathname] ?? '';
+
+  return (
+    <div
+      className={`app-shell ${
+        settings.compactLists ? 'app-shell--compact' : ''
+      }`}
+    >
+      <Sidebar
+        isOpen={isSidebarOpen}
+        isMobile={isMobile}
+        onClose={() => setIsSidebarOpen(false)}
+        pinnedCount={pinnedCount}
+      />
+
+      <div className="app-main">
+        <TopBar
+          isSidebarOpen={isSidebarOpen}
+          onOpenSidebar={() => setIsSidebarOpen(true)}
+          pageTitle={pageTitle}
+          displayName={settings.displayName}
+        />
+
+        <main className="app-content">
+          <Routes>
+            <Route
+              path="/"
+              element={
+                <HomePage
+                  documents={documents}
+                  draftPrompt={draftPrompt}
+                  onDraftPromptChange={setDraftPrompt}
+                  onOpenDocument={handleOpenDocument}
+                  onSubmitStudyPrompt={handleSubmitStudyPrompt}
+                />
+              }
+            />
+            <Route
+              path="/documents"
+              element={
+                <DocumentsPage
+                  documents={documents}
+                  showFileMetadata={settings.showFileMetadata}
+                  onUploadDocuments={handleUploadDocuments}
+                  onTogglePin={handleToggleDocPin}
+                  onOpenDocument={handleOpenDocument}
+                />
+              }
+            />
+            <Route
+              path="/pinned"
+              element={
+                <PinnedPage
+                  documents={documents}
+                  chats={chats}
+                  onToggleDocPin={handleToggleDocPin}
+                  onToggleChatPin={handleToggleChatPin}
+                  onOpenDocument={handleOpenDocument}
+                />
+              }
+            />
+            <Route
+              path="/history"
+              element={
+                <ChatHistoryPage
+                  chats={chats}
+                  onTogglePin={handleToggleChatPin}
+                />
+              }
+            />
+            <Route path="/materials" element={<StudyMaterialsPage />} />
+            <Route
+              path="/settings"
+              element={
+                <SettingsPage
+                  settings={settings}
+                  resolvedTheme={resolvedTheme}
+                  documentsCount={documents.length}
+                  chatsCount={chats.length}
+                  onUpdateSettings={handleUpdateSettings}
+                  onClearChats={() => setChats([])}
+                  onClearDocuments={() => {
+                    setDocuments([]);
+                    setActiveDoc(null);
+                  }}
+                />
+              }
+            />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </main>
+      </div>
+
+      <DocumentModal
+        document={activeDoc}
+        onClose={() => setActiveDoc(null)}
+        onTogglePin={handleToggleDocPin}
+        onStudyWithDoc={handleStudyWithDoc}
+      />
+    </div>
+  );
+}
