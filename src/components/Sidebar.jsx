@@ -32,6 +32,8 @@ export default function Sidebar({
   onClose,
   pinnedCount,
 }) {
+  const isDesktopCollapsed = !isOpen && !isMobile;
+
   const handleNavClick = () => {
     if (isMobile) {
       onClose();
@@ -40,9 +42,11 @@ export default function Sidebar({
 
   return (
     <>
-      {isMobile && isOpen && (
+      {isMobile && (
         <div
-          className="sidebar-backdrop"
+          className={`sidebar-backdrop ${
+            isOpen ? 'sidebar-backdrop--visible' : ''
+          }`}
           onClick={onClose}
           aria-hidden="true"
         />
@@ -61,6 +65,7 @@ export default function Sidebar({
               className="sidebar__brand"
               onClick={handleNavClick}
               aria-label={`${APP_CONFIG.name} Home`}
+              title={isDesktopCollapsed ? APP_CONFIG.name : undefined}
             >
               <img
                 src={logoImg}
@@ -75,9 +80,16 @@ export default function Sidebar({
               className="sidebar__toggle-btn"
               onClick={onClose}
               aria-label="Collapse sidebar"
+              aria-expanded={isOpen}
+              aria-hidden={isDesktopCollapsed}
+              tabIndex={isDesktopCollapsed ? -1 : 0}
               title="Collapse sidebar"
             >
-              {isMobile ? <X size={18} /> : <Menu size={18} />}
+              {isMobile ? (
+                <X size={18} className="sidebar__toggle-icon" />
+              ) : (
+                <Menu size={18} className="sidebar__toggle-icon" />
+              )}
             </button>
           </div>
 
@@ -91,6 +103,7 @@ export default function Sidebar({
                       to={item.path}
                       end={item.path === '/'}
                       onClick={handleNavClick}
+                      title={isDesktopCollapsed ? item.label : undefined}
                       className={({ isActive }) =>
                         `sidebar__link ${isActive ? 'sidebar__link--active' : ''}`
                       }
@@ -116,6 +129,7 @@ export default function Sidebar({
                     <NavLink
                       to={item.path}
                       onClick={handleNavClick}
+                      title={isDesktopCollapsed ? item.label : undefined}
                       className={({ isActive }) =>
                         `sidebar__link ${isActive ? 'sidebar__link--active' : ''}`
                       }

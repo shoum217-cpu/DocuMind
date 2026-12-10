@@ -21,17 +21,21 @@ export default function TopBar({
   return (
     <header className="topbar">
       <div className="topbar__left">
-        {!isSidebarOpen && (
-          <button
-            type="button"
-            className="topbar__menu-btn"
-            onClick={onOpenSidebar}
-            aria-label="Open navigation menu"
-            title="Open navigation menu"
-          >
-            <Menu size={19} />
-          </button>
-        )}
+        <button
+          type="button"
+          className={`topbar__menu-btn ${
+            isSidebarOpen ? 'topbar__menu-btn--hidden' : ''
+          }`}
+          onClick={onOpenSidebar}
+          aria-label="Open navigation menu"
+          aria-expanded={isSidebarOpen}
+          aria-hidden={isSidebarOpen}
+          tabIndex={isSidebarOpen ? -1 : 0}
+          title="Expand sidebar"
+        >
+          <Menu size={19} className="topbar__menu-icon" />
+        </button>
+
         {pageTitle && <span className="topbar__title">{pageTitle}</span>}
       </div>
 
