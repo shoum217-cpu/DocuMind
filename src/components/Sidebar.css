@@ -77,7 +77,7 @@
 }
 
 .sidebar__brand-name {
-  font-size: 15px;
+  font-size: var(--fs-xl);
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--text-primary);
@@ -122,7 +122,7 @@
   padding: 9px 10px;
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
-  font-size: 13.5px;
+  font-size: var(--fs-ui);
   font-weight: 500;
   transition: background-color var(--transition-fast), color var(--transition-fast);
   position: relative;
@@ -160,7 +160,7 @@
 }
 
 .sidebar__badge {
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 600;
   color: var(--text-secondary);
   background-color: var(--bg-badge);

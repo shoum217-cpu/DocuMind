@@ -22,7 +22,7 @@
 }
 
 .home__heading {
-  font-size: clamp(28px, 4vw, 36px);
+  font-size: var(--fs-hero);
   font-weight: 600;
   letter-spacing: -0.025em;
   line-height: 1.18;
@@ -30,7 +30,7 @@
 }
 
 .home__subheading {
-  font-size: 15px;
+  font-size: var(--fs-xl);
   color: var(--text-secondary);
   font-weight: 400;
 }
@@ -70,14 +70,14 @@
 }
 
 .home__submission-title {
-  font-size: 13px;
+  font-size: var(--fs-md);
   font-weight: 500;
   color: var(--text-primary);
 }
 
 .home__submission-detail {
   margin-top: 2px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--text-secondary);
   word-break: break-word;
 }
@@ -110,6 +110,6 @@
   }
 
   .home__subheading {
-    font-size: 14px;
+    font-size: var(--fs-base);
   }
 }

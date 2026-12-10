@@ -10,7 +10,7 @@
 }
 
 .recent__heading {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--text-muted);
   letter-spacing: 0.04em;
@@ -67,7 +67,7 @@
 }
 
 .recent__name {
-  font-size: 13.5px;
+  font-size: var(--fs-ui);
   font-weight: 500;
   color: var(--text-primary);
   white-space: nowrap;
@@ -78,8 +78,9 @@
 .recent__meta {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--text-muted);
 }
 
@@ -87,7 +88,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   color: var(--text-secondary);
   flex-shrink: 0;

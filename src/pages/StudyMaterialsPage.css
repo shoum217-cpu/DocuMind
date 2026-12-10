@@ -10,7 +10,7 @@
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background-color: var(--bg-surface);
-  font-size: 13px;
+  font-size: var(--fs-md);
   font-weight: 500;
   color: var(--text-secondary);
   transition: background-color var(--transition-fast), color var(--transition-fast),
@@ -33,7 +33,7 @@
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   background-color: var(--bg-surface-subtle);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--text-secondary);
 }
 
@@ -54,7 +54,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -62,7 +62,7 @@
 }
 
 .materials__count {
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--text-muted);
 }
 
@@ -90,7 +90,7 @@
 }
 
 .materials__card-title {
-  font-size: 14px;
+  font-size: var(--fs-base);
   font-weight: 500;
   color: var(--text-primary);
   line-height: 1.4;
@@ -101,13 +101,13 @@
   border-radius: 999px;
   background-color: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
-  font-size: 11.5px;
+  font-size: var(--fs-2xs);
   color: var(--text-secondary);
   white-space: nowrap;
 }
 
 .materials__excerpt {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--text-secondary);
   line-height: 1.5;
 }
@@ -119,7 +119,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  font-size: 11.5px;
+  font-size: var(--fs-2xs);
   color: var(--text-muted);
 }
 
@@ -147,7 +147,7 @@
   border-radius: var(--radius-md);
   border: 1px dashed var(--border-subtle);
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 
 @media (max-width: 720px) {

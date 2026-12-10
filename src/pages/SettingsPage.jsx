@@ -74,6 +74,7 @@ function SettingsSwitch({ id, checked, onChange, label }) {
 export default function SettingsPage({
   settings,
   resolvedTheme,
+  resolvedReducedMotion,
   documentsCount,
   chatsCount,
   onUpdateSettings,
@@ -364,7 +365,7 @@ export default function SettingsPage({
                 <SettingsSwitch
                   id="appearance-motion-switch"
                   label="Reduced motion"
-                  checked={settings.reducedMotion}
+                  checked={resolvedReducedMotion}
                   onChange={(val) => onUpdateSettings({ reducedMotion: val })}
                 />
               </div>
@@ -787,7 +788,7 @@ export default function SettingsPage({
                 <SettingsSwitch
                   id="a11y-motion-switch"
                   label="Reduced motion"
-                  checked={settings.reducedMotion}
+                  checked={resolvedReducedMotion}
                   onChange={(val) => onUpdateSettings({ reducedMotion: val })}
                 />
               </div>

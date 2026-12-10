@@ -1,9 +1,9 @@
 .topbar {
-  height: var(--topbar-height);
+  min-height: var(--topbar-height);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 24px;
+  padding: 8px 24px;
   flex-shrink: 0;
 }
 
@@ -35,7 +35,7 @@
 }
 
 .topbar__title {
-  font-size: 13.5px;
+  font-size: var(--fs-ui);
   font-weight: 500;
   color: var(--text-secondary);
 }
@@ -63,13 +63,13 @@
 }
 
 .topbar__user-name {
-  font-size: 13px;
+  font-size: var(--fs-md);
   font-weight: 500;
   color: var(--text-primary);
 }
 
 .topbar__user-role {
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   color: var(--text-muted);
 }
 
@@ -80,7 +80,7 @@
   background-color: var(--accent-soft);
   border: 1px solid var(--accent-border);
   color: var(--accent);
-  font-size: 12px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   display: flex;
   align-items: center;
@@ -90,7 +90,7 @@
 
 @media (max-width: 640px) {
   .topbar {
-    padding: 0 16px;
+    padding: 8px 16px;
   }
 
   .topbar__user-meta {

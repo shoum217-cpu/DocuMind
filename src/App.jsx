@@ -54,6 +54,11 @@ function getSystemTheme() {
     : 'light';
 }
 
+function getSystemReducedMotion() {
+  if (typeof window === 'undefined' || !window.matchMedia) return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 export default function App() {
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 860 : false
@@ -63,6 +68,9 @@ export default function App() {
   );
   const [settings, setSettings] = useState(loadSavedSettings);
   const [systemTheme, setSystemTheme] = useState(getSystemTheme);
+  const [systemReducedMotion, setSystemReducedMotion] = useState(
+    getSystemReducedMotion
+  );
   const [documents, setDocuments] = useState(INITIAL_DOCUMENTS);
   const [chats, setChats] = useState(INITIAL_CHATS);
   const [draftPrompt, setDraftPrompt] = useState('');
@@ -73,6 +81,10 @@ export default function App() {
 
   const resolvedTheme =
     settings.theme === 'default' ? systemTheme : settings.theme;
+  const resolvedReducedMotion =
+    typeof settings.reducedMotion === 'boolean'
+      ? settings.reducedMotion
+      : systemReducedMotion;
 
   // Listen to responsive sidebar breakpoint
   useEffect(() => {
@@ -86,27 +98,36 @@ export default function App() {
     return () => mediaQuery.removeEventListener('change', handleViewportChange);
   }, []);
 
-  // Listen to OS color scheme changes for 'default' theme mode
+  // Listen to OS color scheme & reduced-motion preference changes
   useEffect(() => {
     const colorQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+
     const handleSchemeChange = (event) => {
       setSystemTheme(event.matches ? 'dark' : 'light');
     };
+    const handleMotionChange = (event) => {
+      setSystemReducedMotion(event.matches);
+    };
 
     colorQuery.addEventListener('change', handleSchemeChange);
-    return () => colorQuery.removeEventListener('change', handleSchemeChange);
+    motionQuery.addEventListener('change', handleMotionChange);
+    return () => {
+      colorQuery.removeEventListener('change', handleSchemeChange);
+      motionQuery.removeEventListener('change', handleMotionChange);
+    };
   }, []);
 
   // Apply active theme, font size, and reduced-motion attributes to root element
   useEffect(() => {
     const root = document.documentElement;
     root.setAttribute('data-theme', resolvedTheme);
-    root.setAttribute('data-font-size', settings.fontSize);
+    root.setAttribute('data-font-size', settings.fontSize || 'medium');
     root.setAttribute(
       'data-reduced-motion',
-      settings.reducedMotion ? 'true' : 'false'
+      resolvedReducedMotion ? 'true' : 'false'
     );
-  }, [resolvedTheme, settings.fontSize, settings.reducedMotion]);
+  }, [resolvedTheme, settings.fontSize, resolvedReducedMotion]);
 
   // Persist settings to localStorage
   useEffect(() => {
@@ -225,9 +246,8 @@ export default function App() {
 
   return (
     <div
-      className={`app-shell ${
-        settings.compactLists ? 'app-shell--compact' : ''
-      }`}
+      className={`app-shell ${settings.compactLists ? 'app-shell--compact' : ''
+        }`}
     >
       <Sidebar
         isOpen={isSidebarOpen}
@@ -298,6 +318,7 @@ export default function App() {
                 <SettingsPage
                   settings={settings}
                   resolvedTheme={resolvedTheme}
+                  resolvedReducedMotion={resolvedReducedMotion}
                   documentsCount={documents.length}
                   chatsCount={chats.length}
                   onUpdateSettings={handleUpdateSettings}

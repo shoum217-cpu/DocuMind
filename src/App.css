@@ -39,7 +39,7 @@
 }
 
 .page__title {
-  font-size: 22px;
+  font-size: var(--fs-title);
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--text-primary);
@@ -47,7 +47,7 @@
 
 .page__subtitle {
   margin-top: 4px;
-  font-size: 13.5px;
+  font-size: var(--fs-ui);
   color: var(--text-secondary);
 }
 
@@ -69,14 +69,14 @@
 }
 
 .page__empty-title {
-  font-size: 14.5px;
+  font-size: var(--fs-lg);
   font-weight: 500;
   color: var(--text-primary);
 }
 
 .page__empty-text {
   max-width: 400px;
-  font-size: 13px;
+  font-size: var(--fs-md);
   color: var(--text-muted);
   line-height: 1.5;
 }

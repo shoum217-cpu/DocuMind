@@ -50,7 +50,7 @@
 }
 
 .doc-modal__title {
-  font-size: 15.5px;
+  font-size: var(--fs-2xl);
   font-weight: 600;
   color: var(--text-primary);
   line-height: 1.35;
@@ -59,7 +59,7 @@
 
 .doc-modal__meta {
   margin-top: 4px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--text-secondary);
 }
 
@@ -88,7 +88,7 @@
 }
 
 .doc-modal__section-label {
-  font-size: 11.5px;
+  font-size: var(--fs-2xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -96,7 +96,7 @@
 }
 
 .doc-modal__summary {
-  font-size: 13.5px;
+  font-size: var(--fs-ui);
   color: var(--text-secondary);
   line-height: 1.6;
 }
@@ -119,14 +119,14 @@
 }
 
 .doc-modal__placeholder-title {
-  font-size: 13px;
+  font-size: var(--fs-md);
   font-weight: 500;
   color: var(--text-primary);
 }
 
 .doc-modal__placeholder-text {
   margin-top: 2px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
 }
 
@@ -145,7 +145,7 @@
   gap: 7px;
   padding: 8px 14px;
   border-radius: var(--radius-sm);
-  font-size: 13px;
+  font-size: var(--fs-md);
   font-weight: 500;
   transition: background-color var(--transition-fast), border-color var(--transition-fast),
     color var(--transition-fast);

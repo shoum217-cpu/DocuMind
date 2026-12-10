@@ -17,7 +17,7 @@ export const DEFAULT_SETTINGS = {
   // Appearance
   theme: 'default', // 'dark' | 'light' | 'default'
   compactLists: false,
-  reducedMotion: false,
+  reducedMotion: null, // null = follow OS preference (defaults to false if none); boolean = explicit user choice
 
   // Study Preferences
   language: 'English',

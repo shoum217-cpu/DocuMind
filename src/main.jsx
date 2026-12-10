@@ -9,20 +9,33 @@ import './index.css';
 try {
   const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
   const saved = raw ? { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } : DEFAULT_SETTINGS;
-  const resolved =
+  const resolvedTheme =
     saved.theme === 'default'
       ? window.matchMedia('(prefers-color-scheme: dark)').matches
         ? 'dark'
         : 'light'
       : saved.theme;
-  document.documentElement.setAttribute('data-theme', resolved);
-  document.documentElement.setAttribute('data-font-size', saved.fontSize || 'medium');
+  const systemReducedMotion = window.matchMedia(
+    '(prefers-reduced-motion: reduce)'
+  ).matches;
+  const resolvedReducedMotion =
+    typeof saved.reducedMotion === 'boolean'
+      ? saved.reducedMotion
+      : systemReducedMotion;
+
+  document.documentElement.setAttribute('data-theme', resolvedTheme);
+  document.documentElement.setAttribute(
+    'data-font-size',
+    saved.fontSize || 'medium'
+  );
   document.documentElement.setAttribute(
     'data-reduced-motion',
-    saved.reducedMotion ? 'true' : 'false'
+    resolvedReducedMotion ? 'true' : 'false'
   );
 } catch {
   document.documentElement.setAttribute('data-theme', 'dark');
+  document.documentElement.setAttribute('data-font-size', 'medium');
+  document.documentElement.setAttribute('data-reduced-motion', 'false');
 }
 
 ReactDOM.createRoot(document.getElementById('root')).render(
