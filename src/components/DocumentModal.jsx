@@ -61,31 +61,40 @@ export default function DocumentModal({
 
         <div className="doc-modal__body">
           <p className="doc-modal__section-label">Document overview</p>
+
           <p className="doc-modal__summary">
-            {doc.summary ||
-              'Uploaded to your local study workspace. Full document viewer and text extraction will be connected once the backend is integrated.'}
+            {doc.summary || 'No document summary available.'}
           </p>
 
-          <div className="doc-modal__placeholder-box">
-            <BookOpen size={20} className="doc-modal__placeholder-icon" />
-            <div>
-              <p className="doc-modal__placeholder-title">
-                Document reader preview
-              </p>
-              <p className="doc-modal__placeholder-text">
-                Placeholder preview for frontend demonstration. You can pin this
-                material or reference it in your Ask Anything prompt.
-              </p>
+          {doc.fileType === 'PDF' && doc.pdfUrl ? (
+            <div className="doc-modal__pdf-viewer">
+              <iframe
+                src={doc.pdfUrl}
+                title={doc.name}
+                width="100%"
+                height="500px"
+              />
             </div>
-          </div>
+          ) : (
+            <div className="doc-modal__placeholder-box">
+              <BookOpen size={20} className="doc-modal__placeholder-icon" />
+              <div>
+                <p className="doc-modal__placeholder-title">
+                  Document reader preview
+                </p>
+                <p className="doc-modal__placeholder-text">
+                  PDF preview is not available for this document.
+                </p>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="doc-modal__footer">
           <button
             type="button"
-            className={`doc-modal__btn doc-modal__btn--secondary ${
-              doc.pinned ? 'is-pinned' : ''
-            }`}
+            className={`doc-modal__btn doc-modal__btn--secondary ${doc.pinned ? 'is-pinned' : ''
+              }`}
             onClick={() => onTogglePin(doc.id)}
           >
             <Pin size={15} />

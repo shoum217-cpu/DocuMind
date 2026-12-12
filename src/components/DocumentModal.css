@@ -177,3 +177,19 @@
 .doc-modal__btn--primary:hover {
   background-color: var(--accent-hover);
 }
+
+.doc-modal__pdf-viewer {
+  width: 100%;
+  margin-top: 20px;
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+}
+
+.doc-modal__pdf-viewer iframe {
+  display: block;
+  width: 100%;
+  height: 500px;
+  border: none;
+  background: white;
+}

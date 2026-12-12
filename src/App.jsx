@@ -138,6 +138,42 @@ export default function App() {
     }
   }, [settings]);
 
+  // Fetch documents from backend
+  useEffect(() => {
+    const fetchDocuments = async () => {
+      try {
+        const response = await fetch('http://localhost:5000/api/documents');
+
+        if (!response.ok) {
+          throw new Error('Failed to fetch documents');
+        }
+
+        const data = await response.json();
+
+        const formattedDocuments = data.documents.map((doc) => ({
+          id: doc._id,
+          name: doc.originalName,
+          fileType: 'PDF',
+          subject: 'Uploaded',
+          pages: 1,
+          size: formatFileSize(doc.fileSize),
+          lastAccessed: 'Just now',
+          pinned: false,
+          summary: doc.extractedText
+            ? doc.extractedText.slice(0, 150)
+            : 'No extracted text available.',
+        }));
+
+        setDocuments(formattedDocuments);
+
+      } catch (error) {
+        console.error('Error fetching documents:', error);
+      }
+    };
+
+    fetchDocuments();
+  }, []);
+
   const handleUpdateSettings = (patch) => {
     setSettings((prev) => ({ ...prev, ...patch }));
   };
@@ -166,51 +202,90 @@ export default function App() {
   };
 
   const handleOpenDocument = (doc) => {
-    const updatedDoc = { ...doc, lastAccessed: 'Just now' };
+    const updatedDoc = {
+      ...doc,
+      lastAccessed: 'Just now',
+      pdfUrl: `http://localhost:5000/api/documents/${doc.id}/file`,
+    };
+
     setDocuments((prev) => [
       updatedDoc,
       ...prev.filter((item) => item.id !== doc.id),
     ]);
+
     setActiveDoc(updatedDoc);
   };
 
-  const handleUploadDocuments = (files, { skipPostUploadAction = false } = {}) => {
-    const newDocs = files.map((file, index) => {
-      const isImage = file.type.startsWith('image/');
-      return {
-        id: `doc-${Date.now()}-${index}`,
-        name: file.name,
-        fileType: isImage ? 'Image' : 'PDF',
-        subject: 'Uploaded',
-        pages: 1,
-        size: formatFileSize(file.size),
-        lastAccessed: 'Just now',
-        pinned: Boolean(settings.autoPinUploads),
-        summary:
-          'Added to your local workspace. Full document indexing will be available once backend processing is connected.',
-      };
-    });
-    setDocuments((prev) => [...newDocs, ...prev]);
+  const handleUploadDocuments = async (
+    files,
+    { skipPostUploadAction = false } = {}
+  ) => {
+    try {
+      const newDocs = [];
 
-    if (!skipPostUploadAction) {
-      if (
-        settings.defaultUploadBehaviour === 'Open preview after upload' &&
-        newDocs.length > 0
-      ) {
-        setActiveDoc(newDocs[0]);
-      } else if (
-        settings.defaultUploadBehaviour === 'Ask immediately after upload' &&
-        newDocs.length > 0
-      ) {
-        setDraftPrompt(`Help me review "${newDocs[0].name}": `);
-        navigate('/');
+      for (const file of files) {
+        if (file.type.startsWith('image/')) {
+          continue;
+        }
+
+        const formData = new FormData();
+        formData.append('file', file);
+
+        const response = await fetch(
+          'http://localhost:5000/api/documents/upload',
+          {
+            method: 'POST',
+            body: formData,
+          }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(data.message || 'PDF upload failed');
+        }
+
+        const doc = data.document;
+
+        newDocs.push({
+          id: doc._id,
+          name: doc.originalName,
+          fileType: 'PDF',
+          subject: 'Uploaded',
+          pages: 1,
+          size: formatFileSize(doc.fileSize),
+          lastAccessed: 'Just now',
+          pinned: Boolean(settings.autoPinUploads),
+          summary: doc.extractedText
+            ? doc.extractedText.slice(0, 150)
+            : 'No extracted text available.',
+        });
       }
+
+      if (newDocs.length > 0) {
+        setDocuments((prev) => [...newDocs, ...prev]);
+      }
+
+      if (!skipPostUploadAction && newDocs.length > 0) {
+        if (settings.defaultUploadBehaviour === 'Open preview after upload') {
+          setActiveDoc(newDocs[0]);
+        } else if (
+          settings.defaultUploadBehaviour === 'Ask immediately after upload'
+        ) {
+          setDraftPrompt(`Help me review "${newDocs[0].name}": `);
+          navigate('/');
+        }
+      }
+
+    } catch (error) {
+      console.error('Upload error:', error);
+      alert(error.message || 'Something went wrong while uploading.');
     }
   };
 
-  const handleSubmitStudyPrompt = ({ text, attachments }) => {
+  const handleSubmitStudyPrompt = async ({ text, attachments }) => {
     if (attachments.length > 0) {
-      handleUploadDocuments(
+      await handleUploadDocuments(
         attachments.map((item) => item.file),
         { skipPostUploadAction: true }
       );
