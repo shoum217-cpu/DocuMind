@@ -12,6 +12,8 @@ export default function HomePage({
   onDraftPromptChange,
   onOpenDocument,
   onSubmitStudyPrompt,
+  latestAnswer,
+  isAsking,
 }) {
   const [lastSubmission, setLastSubmission] = useState(null);
   const inputRef = useRef(null);
@@ -54,6 +56,21 @@ export default function HomePage({
             onSubmitPrompt={handleSubmit}
             inputRef={inputRef}
           />
+
+          {isAsking && (
+            <div className="home__answer">
+              <h3>DocuMind is thinking...</h3>
+            </div>
+          )}
+
+          {latestAnswer && (
+            <div className="home__answer">
+              <h3>DocuMind</h3>
+              <div className="home__answer-content">
+                {latestAnswer}
+              </div>
+            </div>
+          )}
 
           {lastSubmission && (
             <div

@@ -1,3 +1,7 @@
+const answerQuestion = require("./utils/answerQuestion");
+const chunkText = require("./utils/chunkText");
+const generateEmbedding = require("./utils/generateEmbedding");
+const Chunk = require("./models/Chunk");
 const extractPDF = require("./utils/extractPDF");
 const multer = require("multer");
 const path = require("path");
@@ -106,8 +110,10 @@ app.post("/api/documents/upload", upload.single("file"), async (req, res) => {
             });
         }
 
+        // Extract text from PDF
         const extractedText = await extractPDF(req.file.path);
 
+        // Save document in MongoDB
         const newDocument = await Document.create({
             filename: req.file.filename,
             originalName: req.file.originalname,
@@ -116,18 +122,109 @@ app.post("/api/documents/upload", upload.single("file"), async (req, res) => {
             extractedText: extractedText
         });
 
+        // Split extracted text into chunks
+        const chunks = chunkText(extractedText);
+
+        // Generate embeddings and save chunks
+        for (let i = 0; i < chunks.length; i++) {
+            const embedding = await generateEmbedding(chunks[i]);
+
+            await Chunk.create({
+                documentId: newDocument._id,
+                text: chunks[i],
+                embedding: embedding,
+                chunkIndex: i
+            });
+        }
+
         res.status(201).json({
-            message: "PDF uploaded successfully!",
-            document: newDocument
+            message: "PDF uploaded and processed successfully!",
+            document: newDocument,
+            totalChunks: chunks.length
         });
 
     } catch (error) {
+        console.error("Upload Error:", error);
+
         res.status(500).json({
             message: error.message
         });
     }
 });
 
+app.post("/api/ai/chat", async (req, res) => {
+    try {
+        const { prompt } = req.body;
+
+        if (!prompt) {
+            return res.status(400).json({
+                message: "Please provide a prompt."
+            });
+        }
+
+        const response = await fetch(
+            `${process.env.OLLAMA_URL}/api/chat`,
+            {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({
+                    model: process.env.LLM_MODEL,
+                    messages: [
+                        {
+                            role: "user",
+                            content: prompt
+                        }
+                    ],
+                    stream: false
+                })
+            }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(data.error || "Ollama request failed.");
+        }
+
+        res.status(200).json({
+            reply: data.message.content
+        });
+
+    } catch (error) {
+        console.error("AI Error:", error);
+
+        res.status(500).json({
+            message: error.message
+        });
+    }
+});
+
+app.post("/api/ai/ask", async (req, res) => {
+    try {
+        const { question } = req.body;
+
+        if (!question || !question.trim()) {
+            return res.status(400).json({
+                message: "Please provide a question."
+            });
+        }
+
+        const answer = await answerQuestion(question);
+
+        res.json({
+            answer: answer
+        });
+
+    } catch (error) {
+        console.error("AI Ask Error:", error);
+
+        res.status(500).json({
+            message: error.message
+        });
+    }
+});
 
 const startServer = async () => {
     await connectDB();

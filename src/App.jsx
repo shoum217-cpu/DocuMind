@@ -60,6 +60,12 @@ function getSystemReducedMotion() {
 }
 
 export default function App() {
+  const [documents, setDocuments] = useState(INITIAL_DOCUMENTS);
+  const [chats, setChats] = useState(INITIAL_CHATS);
+
+  const [latestAnswer, setLatestAnswer] = useState('');
+  const [isAsking, setIsAsking] = useState(false);
+
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 860 : false
   );
@@ -71,8 +77,6 @@ export default function App() {
   const [systemReducedMotion, setSystemReducedMotion] = useState(
     getSystemReducedMotion
   );
-  const [documents, setDocuments] = useState(INITIAL_DOCUMENTS);
-  const [chats, setChats] = useState(INITIAL_CHATS);
   const [draftPrompt, setDraftPrompt] = useState('');
   const [activeDoc, setActiveDoc] = useState(null);
 
@@ -284,32 +288,63 @@ export default function App() {
   };
 
   const handleSubmitStudyPrompt = async ({ text, attachments }) => {
-    if (attachments.length > 0) {
-      await handleUploadDocuments(
-        attachments.map((item) => item.file),
-        { skipPostUploadAction: true }
+    try {
+      // Upload attached documents first
+      if (attachments.length > 0) {
+        await handleUploadDocuments(
+          attachments.map((item) => item.file),
+          { skipPostUploadAction: true }
+        );
+      }
+
+      if (!text.trim()) return;
+
+      setIsAsking(true);
+      setLatestAnswer('');
+
+      // Send question to the RAG backend
+      const response = await fetch(
+        'http://localhost:5000/api/ai/ask',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            question: text
+          })
+        }
       );
-    }
 
-    const titleText =
-      text ||
-      `Study session with ${attachments.map((item) => item.name).join(', ')}`;
+      const data = await response.json();
 
-    const newEntry = {
-      id: `chat-${Date.now()}`,
-      title: titleText.length > 72 ? `${titleText.slice(0, 72)}...` : titleText,
-      documentName:
-        attachments.length > 0
+      if (!response.ok) {
+        throw new Error(data.message || 'AI request failed.');
+      }
+
+      setLatestAnswer(data.answer);
+
+      // Save chat history
+      const newEntry = {
+        id: `chat-${Date.now()}`,
+        title: text.length > 72 ? `${text.slice(0, 72)}...` : text,
+        documentName: attachments.length > 0
           ? attachments[0].name
           : 'General Study Workspace',
-      updatedAt: 'Just now',
-      messageCount: 1,
-      pinned: false,
-      preview:
-        'Mock study prompt recorded in frontend state. Connect AI backend to generate responses.',
-    };
+        updatedAt: 'Just now',
+        messageCount: 2,
+        pinned: false,
+        preview: data.answer
+      };
 
-    setChats((prev) => [newEntry, ...prev]);
+      setChats((prev) => [newEntry, ...prev]);
+
+    } catch (error) {
+      console.error('AI request error:', error);
+      alert(error.message || 'Something went wrong.');
+    } finally {
+      setIsAsking(false);
+    }
   };
 
   const handleStudyWithDoc = (doc) => {
@@ -350,6 +385,8 @@ export default function App() {
                   onDraftPromptChange={setDraftPrompt}
                   onOpenDocument={handleOpenDocument}
                   onSubmitStudyPrompt={handleSubmitStudyPrompt}
+                  latestAnswer={latestAnswer}
+                  isAsking={isAsking}
                 />
               }
             />
