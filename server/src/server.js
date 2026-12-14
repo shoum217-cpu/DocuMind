@@ -5,12 +5,15 @@ const Chunk = require("./models/Chunk");
 const extractPDF = require("./utils/extractPDF");
 const multer = require("multer");
 const path = require("path");
+const fs = require("fs/promises");
+const mongoose = require("mongoose");
 const express = require("express");
 const cors = require("cors");
 require("dotenv").config();
 
 const connectDB = require("./config/db");
 const Document = require("./models/Document");
+const Chat = require("./models/Chat");
 
 const app = express();
 
@@ -98,6 +101,65 @@ app.get("/api/documents/:id/file", async (req, res) => {
     } catch (error) {
         res.status(500).json({
             message: error.message
+        });
+    }
+});
+
+app.delete("/api/documents/:id", async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({
+                message: "Invalid document ID."
+            });
+        }
+
+        const document = await Document.findById(id);
+
+        if (!document) {
+            return res.status(404).json({
+                message: "Document not found."
+            });
+        }
+
+        // Resolve the stored file path and verify it stays strictly inside server/uploads
+        const uploadsDir = path.resolve(__dirname, "../uploads");
+        const resolvedFilePath = path.resolve(__dirname, "..", document.filePath || "");
+        const relativePath = path.relative(uploadsDir, resolvedFilePath);
+        const isInsideUploads =
+            Boolean(relativePath) &&
+            !relativePath.startsWith("..") &&
+            !path.isAbsolute(relativePath);
+
+        if (!isInsideUploads) {
+            return res.status(400).json({
+                message: "Invalid document file path."
+            });
+        }
+
+        // Remove the PDF file from storage first (ignoring ENOENT if already absent)
+        try {
+            await fs.unlink(resolvedFilePath);
+        } catch (fileError) {
+            if (fileError.code !== "ENOENT") {
+                throw new Error("Failed to remove the PDF file from storage.");
+            }
+        }
+
+        // Delete only chunks belonging to this document, then delete the document record
+        const chunkDeleteResult = await Chunk.deleteMany({ documentId: document._id });
+        await Document.findByIdAndDelete(document._id);
+
+        res.status(200).json({
+            message: "Document deleted permanently.",
+            deletedDocumentId: document._id,
+            deletedChunksCount: chunkDeleteResult.deletedCount || 0
+        });
+    } catch (error) {
+        console.error("Delete Document Error:", error);
+        res.status(500).json({
+            message: error.message || "Failed to delete document."
         });
     }
 });
@@ -203,7 +265,7 @@ app.post("/api/ai/chat", async (req, res) => {
 
 app.post("/api/ai/ask", async (req, res) => {
     try {
-        const { question } = req.body;
+        const { question, history, documentIds } = req.body;
 
         if (!question || !question.trim()) {
             return res.status(400).json({
@@ -211,7 +273,9 @@ app.post("/api/ai/ask", async (req, res) => {
             });
         }
 
-        const answer = await answerQuestion(question);
+        const safeHistory = Array.isArray(history) ? history : [];
+        const safeDocumentIds = Array.isArray(documentIds) ? documentIds : [];
+        const answer = await answerQuestion(question, safeHistory, safeDocumentIds);
 
         res.json({
             answer: answer
@@ -222,6 +286,176 @@ app.post("/api/ai/ask", async (req, res) => {
 
         res.status(500).json({
             message: error.message
+        });
+    }
+});
+
+app.get("/api/chats", async (req, res) => {
+    try {
+        const chats = await Chat.find().sort({ updatedAt: -1 });
+
+        res.status(200).json({
+            chats: chats
+        });
+    } catch (error) {
+        console.error("Fetch Chats Error:", error);
+        res.status(500).json({
+            message: error.message || "Failed to fetch conversations."
+        });
+    }
+});
+
+app.post("/api/chats", async (req, res) => {
+    try {
+        const { title, documentName, messages, pinned, documentIds } = req.body;
+
+        if (!title || typeof title !== "string" || !title.trim()) {
+            return res.status(400).json({
+                message: "Conversation title is required."
+            });
+        }
+
+        if (messages !== undefined && !Array.isArray(messages)) {
+            return res.status(400).json({
+                message: "Messages must be an array."
+            });
+        }
+
+        const now = new Date();
+        const newChat = await Chat.create({
+            title: title.trim(),
+            documentName:
+                typeof documentName === "string" && documentName.trim()
+                    ? documentName.trim()
+                    : "General Study Workspace",
+            documentIds: Array.isArray(documentIds) ? documentIds : [],
+            pinned: Boolean(pinned),
+            messages: Array.isArray(messages) ? messages : [],
+            createdAt: now,
+            updatedAt: now
+        });
+
+        res.status(201).json({
+            chat: newChat
+        });
+    } catch (error) {
+        console.error("Create Chat Error:", error);
+        res.status(500).json({
+            message: error.message || "Failed to save conversation."
+        });
+    }
+});
+
+
+app.patch("/api/chats/:id", async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({
+                message: "Invalid conversation ID."
+            });
+        }
+
+        const { title, documentName, messages, pinned, documentIds } = req.body;
+        const updates = {};
+
+        if (typeof title === "string" && title.trim()) {
+            updates.title = title.trim();
+        }
+
+        if (typeof documentName === "string" && documentName.trim()) {
+            updates.documentName = documentName.trim();
+        }
+
+        if (typeof pinned === "boolean") {
+            updates.pinned = pinned;
+        }
+
+        if (messages !== undefined) {
+            if (!Array.isArray(messages)) {
+                return res.status(400).json({
+                    message: "Messages must be an array."
+                });
+            }
+
+            updates.messages = messages;
+            updates.updatedAt = new Date();
+        }
+
+        if (documentIds !== undefined) {
+            if (!Array.isArray(documentIds)) {
+                return res.status(400).json({
+                    message: "Document IDs must be an array."
+                });
+            }
+
+            const validIds = [];
+
+            for (const docId of documentIds) {
+                if (!mongoose.Types.ObjectId.isValid(docId)) {
+                    return res.status(400).json({
+                        message: "Invalid document ID provided."
+                    });
+                }
+
+                if (!validIds.includes(String(docId))) {
+                    validIds.push(String(docId));
+                }
+            }
+
+            updates.documentIds = validIds;
+        }
+
+        const updatedChat = await Chat.findByIdAndUpdate(
+            id,
+            { $set: updates },
+            { new: true, runValidators: true }
+        );
+
+        if (!updatedChat) {
+            return res.status(404).json({
+                message: "Conversation not found."
+            });
+        }
+
+        res.status(200).json({
+            chat: updatedChat
+        });
+    } catch (error) {
+        console.error("Update Chat Error:", error);
+        res.status(500).json({
+            message: error.message || "Failed to update conversation."
+        });
+    }
+});
+
+app.delete("/api/chats/:id", async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({
+                message: "Invalid conversation ID."
+            });
+        }
+
+        const deletedChat = await Chat.findByIdAndDelete(id);
+
+        if (!deletedChat) {
+            return res.status(404).json({
+                message: "Conversation not found."
+            });
+        }
+
+        res.status(200).json({
+            message: "Conversation deleted.",
+            deletedChatId: deletedChat._id
+        });
+    } catch (error) {
+        console.error("Delete Chat Error:", error);
+        res.status(500).json({
+            message: error.message || "Failed to delete conversation."
         });
     }
 });

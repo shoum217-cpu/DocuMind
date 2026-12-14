@@ -95,7 +95,7 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background-color: var(--bg-surface);
-  overflow: hidden;
+  overflow: visible;
 }
 
 .docs__item {
@@ -105,6 +105,16 @@
   gap: 16px;
   padding: 13px 16px;
   transition: background-color var(--transition-fast);
+}
+
+.docs__item:first-child {
+  border-top-left-radius: var(--radius-md);
+  border-top-right-radius: var(--radius-md);
+}
+
+.docs__item:last-child {
+  border-bottom-left-radius: var(--radius-md);
+  border-bottom-right-radius: var(--radius-md);
 }
 
 .docs__item + .docs__item {
@@ -215,6 +225,171 @@
   background-color: var(--bg-elevated);
   border-color: var(--border-default);
   color: var(--text-primary);
+}
+
+/* Three-dot menu & dropdown */
+.docs__menu-wrap {
+  position: relative;
+}
+
+.docs__more-btn.is-open {
+  background-color: var(--bg-elevated);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+
+.docs__dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 136px;
+  padding: 5px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background-color: var(--bg-elevated);
+  box-shadow: var(--shadow-menu);
+  z-index: 30;
+}
+
+.docs__dropdown-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-md);
+  font-weight: 500;
+  text-align: left;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.docs__dropdown-item--danger {
+  color: var(--danger);
+}
+
+.docs__dropdown-item--danger:hover {
+  background-color: var(--danger-soft);
+}
+
+/* Delete confirmation dialog */
+.docs-dialog__overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--bg-overlay);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 70;
+}
+
+.docs-dialog {
+  width: 100%;
+  max-width: 440px;
+  padding: 20px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background-color: var(--bg-surface);
+  box-shadow: var(--shadow-menu);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.docs-dialog__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.docs-dialog__icon {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  background-color: var(--danger-soft);
+  color: var(--danger);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.docs-dialog__body {
+  min-width: 0;
+}
+
+.docs-dialog__title {
+  font-size: var(--fs-xl);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.docs-dialog__doc-name {
+  margin-top: 4px;
+  font-size: var(--fs-md);
+  font-weight: 500;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.docs-dialog__desc {
+  margin-top: 6px;
+  font-size: var(--fs-md);
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.docs-dialog__error {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--danger-border);
+  background-color: var(--danger-soft);
+  color: var(--danger);
+  font-size: var(--fs-sm);
+}
+
+.docs-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.docs-dialog__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-md);
+  font-weight: 500;
+  transition: background-color var(--transition-fast), opacity var(--transition-fast);
+}
+
+.docs-dialog__btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.docs-dialog__btn--secondary {
+  border: 1px solid var(--border-default);
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.docs-dialog__btn--secondary:hover:not(:disabled) {
+  background-color: var(--bg-surface-hover);
+}
+
+.docs-dialog__btn--danger {
+  background-color: var(--danger);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.docs-dialog__btn--danger:hover:not(:disabled) {
+  opacity: 0.9;
 }
 
 @media (max-width: 640px) {

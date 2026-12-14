@@ -1,32 +1,39 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CheckCircle2, X } from 'lucide-react';
+import {
+  AlertCircle,
+  FileText,
+  Image as ImageIcon,
+  RotateCcw,
+} from 'lucide-react';
+import logoImg from '../../logo.png';
 import AskInputBox from '../components/AskInputBox';
 import StudyShortcuts from '../components/StudyShortcuts';
-import RecentlyStudied from '../components/RecentlyStudied';
+import MarkdownMessage from '../components/MarkdownMessage';
 import './HomePage.css';
 
 export default function HomePage({
-  documents,
+  messages,
   draftPrompt,
   onDraftPromptChange,
-  onOpenDocument,
   onSubmitStudyPrompt,
-  latestAnswer,
+  onRetryPrompt,
   isAsking,
+  reducedMotion,
 }) {
-  const [lastSubmission, setLastSubmission] = useState(null);
   const inputRef = useRef(null);
+  const threadEndRef = useRef(null);
   const navigate = useNavigate();
 
-  const handleSubmit = (payload) => {
-    setLastSubmission({
-      text: payload.text,
-      attachments: payload.attachments,
-      timestamp: 'Just now',
+  const hasConversation = messages.length > 0 || isAsking;
+
+  useEffect(() => {
+    if (!hasConversation) return;
+    threadEndRef.current?.scrollIntoView({
+      behavior: reducedMotion ? 'auto' : 'smooth',
+      block: 'end',
     });
-    onSubmitStudyPrompt(payload);
-  };
+  }, [messages.length, isAsking, hasConversation, reducedMotion]);
 
   const handleSelectShortcut = (shortcut) => {
     if (shortcut.id === 'explain') {
@@ -37,82 +44,155 @@ export default function HomePage({
     navigate(`/materials?tool=${shortcut.section}`);
   };
 
-  return (
-    <div className="home">
-      <div className="home__container">
-        <section className="home__welcome" aria-labelledby="home-heading">
-          <h1 id="home-heading" className="home__heading">
-            Your study space.
-          </h1>
-          <p className="home__subheading">
-            Understand better. Learn smarter. Prepare confidently.
-          </p>
-        </section>
+  if (!hasConversation) {
+    return (
+      <div className="home">
+        <div className="home__container">
+          <section className="home__welcome" aria-labelledby="home-heading">
+            <h1 id="home-heading" className="home__heading">
+              Your study space.
+            </h1>
+            <p className="home__subheading">
+              Understand better. Learn smarter. Prepare confidently.
+            </p>
+          </section>
 
-        <div className="home__composer">
+          <div className="home__composer">
+            <AskInputBox
+              value={draftPrompt}
+              onChange={onDraftPromptChange}
+              onSubmitPrompt={onSubmitStudyPrompt}
+              inputRef={inputRef}
+              isSubmitting={isAsking}
+            />
+          </div>
+
+          <StudyShortcuts onSelectShortcut={handleSelectShortcut} />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="home home--chat">
+      <div
+        className="home__thread"
+        role="log"
+        aria-label="Conversation messages"
+        aria-live="polite"
+      >
+        <div className="home__messages">
+          {messages.map((msg) => {
+            if (msg.role === 'user') {
+              return (
+                <div key={msg.id} className="chat-msg chat-msg--user">
+                  <div className="chat-bubble chat-bubble--user">
+                    {msg.attachments && msg.attachments.length > 0 && (
+                      <div className="chat-attachments">
+                        {msg.attachments.map((file, idx) => (
+                          <span
+                            key={`${file.name}-${idx}`}
+                            className="chat-attachment-pill"
+                          >
+                            {file.kind === 'image' ? (
+                              <ImageIcon size={13} />
+                            ) : (
+                              <FileText size={13} />
+                            )}
+                            <span>{file.name}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {msg.content && (
+                      <p className="chat-user-text">{msg.content}</p>
+                    )}
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div key={msg.id} className="chat-msg chat-msg--assistant">
+                <div className="chat-assistant-head">
+                  <img
+                    src={logoImg}
+                    alt="DocuMind"
+                    className="chat-assistant-avatar"
+                  />
+                  <span className="chat-assistant-name">DocuMind</span>
+                </div>
+
+                {msg.isError ? (
+                  <div className="chat-error" role="alert">
+                    <div className="chat-error__body">
+                      <AlertCircle size={16} className="chat-error__icon" />
+                      <span>{msg.content}</span>
+                    </div>
+                    {msg.retryQuestion && (
+                      <button
+                        type="button"
+                        className="chat-error__retry"
+                        onClick={() =>
+                          onRetryPrompt(
+                            msg.id,
+                            msg.retryQuestion,
+                            msg.retryHistory
+                          )
+                        }
+                        disabled={isAsking}
+                      >
+                        <RotateCcw size={13} />
+                        <span>Retry</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="chat-assistant-body">
+                    <MarkdownMessage content={msg.content} />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+          {isAsking && (
+            <div className="chat-msg chat-msg--assistant">
+              <div className="chat-assistant-head">
+                <img
+                  src={logoImg}
+                  alt="DocuMind"
+                  className="chat-assistant-avatar"
+                />
+                <span className="chat-assistant-name">DocuMind</span>
+              </div>
+              <div className="chat-thinking" aria-label="Generating response">
+                <span className="chat-thinking__dots" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                </span>
+                <span className="chat-thinking__text">
+                  Reviewing your study materials...
+                </span>
+              </div>
+            </div>
+          )}
+
+          <div ref={threadEndRef} className="home__scroll-anchor" />
+        </div>
+      </div>
+
+      <div className="home__composer-dock">
+        <div className="home__composer-dock-inner">
           <AskInputBox
             value={draftPrompt}
             onChange={onDraftPromptChange}
-            onSubmitPrompt={handleSubmit}
+            onSubmitPrompt={onSubmitStudyPrompt}
             inputRef={inputRef}
+            isSubmitting={isAsking}
           />
-
-          {isAsking && (
-            <div className="home__answer">
-              <h3>DocuMind is thinking...</h3>
-            </div>
-          )}
-
-          {latestAnswer && (
-            <div className="home__answer">
-              <h3>DocuMind</h3>
-              <div className="home__answer-content">
-                {latestAnswer}
-              </div>
-            </div>
-          )}
-
-          {lastSubmission && (
-            <div
-              className="home__submission-note"
-              role="status"
-              aria-live="polite"
-            >
-              <div className="home__submission-body">
-                <CheckCircle2 size={16} className="home__submission-icon" />
-                <div className="home__submission-text">
-                  <p className="home__submission-title">
-                    Study prompt queued (frontend preview)
-                  </p>
-                  <p className="home__submission-detail">
-                    {lastSubmission.text
-                      ? `"${lastSubmission.text}"`
-                      : 'Files ready for analysis'}
-                    {lastSubmission.attachments.length > 0 &&
-                      ` · ${lastSubmission.attachments
-                        .map((f) => f.name)
-                        .join(', ')}`}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                className="home__submission-close"
-                onClick={() => setLastSubmission(null)}
-                aria-label="Dismiss notification"
-              >
-                <X size={15} />
-              </button>
-            </div>
-          )}
         </div>
-
-        <StudyShortcuts onSelectShortcut={handleSelectShortcut} />
-
-        <RecentlyStudied
-          documents={documents}
-          onOpenDocument={onOpenDocument}
-        />
       </div>
     </div>
   );

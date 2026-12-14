@@ -42,6 +42,7 @@ export default function AskInputBox({
   onChange,
   onSubmitPrompt,
   inputRef: externalRef,
+  isSubmitting = false,
 }) {
   const [attachments, setAttachments] = useState([]);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -144,7 +145,8 @@ export default function AskInputBox({
     });
   };
 
-  const canSend = value.trim().length > 0 || attachments.length > 0;
+  const canSend =
+    (value.trim().length > 0 || attachments.length > 0) && !isSubmitting;
 
   const handleSend = () => {
     if (!canSend) return;
