@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import {
   Plus,
   ArrowUp,
@@ -6,6 +6,7 @@ import {
   FileText,
   X,
   Paperclip,
+  Check,
 } from 'lucide-react';
 import './AskInputBox.css';
 
@@ -42,7 +43,13 @@ export default function AskInputBox({
   onChange,
   onSubmitPrompt,
   inputRef: externalRef,
+  composerRef,
   isSubmitting = false,
+  availableDocuments = [],
+  selectedDocuments = [],
+  onSelectExistingDocument,
+  onRemoveSelectedDocument,
+  showLibraryInMenu = true,
 }) {
   const [attachments, setAttachments] = useState([]);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -104,6 +111,44 @@ export default function AskInputBox({
     };
   }, []);
 
+  const clearLocalAttachments = () => {
+    attachmentsRef.current.forEach((item) => {
+      if (item.previewUrl) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+    });
+    setAttachments([]);
+  };
+
+  useImperativeHandle(composerRef, () => ({
+    hasDocumentContext: () =>
+      attachmentsRef.current.length > 0 || selectedDocuments.length > 0,
+    submitPreset: (promptText, studyAction) => {
+      if (isSubmitting) return;
+      const currentAttachments = attachmentsRef.current.map(
+        ({ id, name, size, kind, file }) => ({
+          id,
+          name,
+          size,
+          kind,
+          file,
+        })
+      );
+
+      onSubmitPrompt({
+        text: promptText,
+        attachments: currentAttachments,
+        studyAction,
+      });
+
+      clearLocalAttachments();
+      onChange('');
+    },
+    focus: () => {
+      textareaRef.current?.focus();
+    },
+  }));
+
   const handleOpenFilePicker = (optionId) => {
     setIsMenuOpen(false);
     const input = fileInputRefs.current[optionId];
@@ -145,6 +190,12 @@ export default function AskInputBox({
     });
   };
 
+  const handleToggleLibraryDocument = (docId) => {
+    onSelectExistingDocument?.(docId);
+    setIsMenuOpen(false);
+  };
+
+  const totalAttachedCount = selectedDocuments.length + attachments.length;
   const canSend =
     (value.trim().length > 0 || attachments.length > 0) && !isSubmitting;
 
@@ -161,12 +212,7 @@ export default function AskInputBox({
       })),
     });
 
-    attachments.forEach((item) => {
-      if (item.previewUrl) {
-        URL.revokeObjectURL(item.previewUrl);
-      }
-    });
-    setAttachments([]);
+    clearLocalAttachments();
     onChange('');
   };
 
@@ -179,8 +225,40 @@ export default function AskInputBox({
 
   return (
     <div className="ask-box">
-      {attachments.length > 0 && (
+      {totalAttachedCount > 0 && (
         <div className="ask-box__attachments" aria-label="Attached files">
+          {selectedDocuments.map((doc) => (
+            <div
+              key={`selected-${doc.id}`}
+              className="ask-box__attachment ask-box__attachment--doc"
+            >
+              <span className="ask-box__file-icon" aria-hidden="true">
+                <FileText size={15} />
+              </span>
+
+              <div className="ask-box__file-info">
+                <span className="ask-box__file-name" title={doc.name}>
+                  {doc.name}
+                </span>
+                <span className="ask-box__file-size">
+                  {doc.size || 'PDF'} · Library
+                </span>
+              </div>
+
+              {onRemoveSelectedDocument && (
+                <button
+                  type="button"
+                  className="ask-box__remove-btn"
+                  onClick={() => onRemoveSelectedDocument(doc.id)}
+                  aria-label={`Remove ${doc.name}`}
+                  title={`Remove ${doc.name}`}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+          ))}
+
           {attachments.map((item) => (
             <div
               key={item.id}
@@ -250,10 +328,11 @@ export default function AskInputBox({
             <Plus size={18} />
           </button>
 
-          {attachments.length > 0 && (
+          {totalAttachedCount > 0 && (
             <span className="ask-box__attach-count">
               <Paperclip size={13} />
-              {attachments.length} {attachments.length === 1 ? 'file' : 'files'}
+              {totalAttachedCount}{' '}
+              {totalAttachedCount === 1 ? 'file' : 'files'}
             </span>
           )}
 
@@ -285,6 +364,44 @@ export default function AskInputBox({
                   </button>
                 );
               })}
+
+              {showLibraryInMenu &&
+                availableDocuments.length > 0 &&
+                onSelectExistingDocument && (
+                  <>
+                    <div className="ask-box__menu-divider" />
+                    <span className="ask-box__menu-section">
+                      From My Documents
+                    </span>
+                    <div className="ask-box__menu-library">
+                      {availableDocuments.map((doc) => {
+                        const isSelected = selectedDocuments.some(
+                          (item) => item.id === doc.id
+                        );
+                        return (
+                          <button
+                            key={doc.id}
+                            type="button"
+                            role="menuitem"
+                            className={`ask-box__menu-doc ${
+                              isSelected ? 'is-selected' : ''
+                            }`}
+                            onClick={() => handleToggleLibraryDocument(doc.id)}
+                            title={doc.name}
+                          >
+                            <FileText size={14} className="ask-box__menu-doc-icon" />
+                            <span className="ask-box__menu-doc-name">
+                              {doc.name}
+                            </span>
+                            {isSelected && (
+                              <Check size={13} className="ask-box__menu-doc-check" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
             </div>
           )}
 

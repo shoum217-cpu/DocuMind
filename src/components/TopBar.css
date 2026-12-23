@@ -3,6 +3,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 8px 24px;
   flex-shrink: 0;
 }
@@ -66,6 +67,9 @@
   font-size: var(--fs-ui);
   font-weight: 500;
   color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .topbar__right {
@@ -73,6 +77,56 @@
   align-items: center;
   gap: 12px;
   margin-left: auto;
+  min-width: 0;
+}
+
+.topbar__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  max-width: 340px;
+  min-width: 0;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.topbar__status:hover {
+  background-color: var(--bg-surface-hover);
+  border-color: var(--border-default);
+}
+
+.topbar__status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background-color: var(--text-muted);
+}
+
+.topbar__status--ok .topbar__status-dot {
+  background-color: var(--success);
+}
+
+.topbar__status--error {
+  border-color: var(--danger-border);
+  background-color: var(--danger-soft);
+  color: var(--danger);
+}
+
+.topbar__status--error .topbar__status-dot {
+  background-color: var(--danger);
+}
+
+.topbar__status-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .topbar__profile {
@@ -81,6 +135,7 @@
   gap: 10px;
   padding: 4px 4px 4px 10px;
   border-radius: var(--radius-md);
+  flex-shrink: 0;
 }
 
 .topbar__user-meta {
@@ -116,9 +171,20 @@
   letter-spacing: 0.02em;
 }
 
+@media (max-width: 760px) {
+  .topbar__status {
+    max-width: 210px;
+  }
+}
+
 @media (max-width: 640px) {
   .topbar {
     padding: 8px 16px;
+  }
+
+  .topbar__status {
+    max-width: 175px;
+    padding: 4px 8px;
   }
 
   .topbar__user-meta {

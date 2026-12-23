@@ -2,7 +2,7 @@ const mongoose = require("mongoose");
 const Document = require("../models/Document");
 const searchChunks = require("./searchChunks");
 
-const MAX_HISTORY_MESSAGES = 10;
+const MAX_HISTORY_MESSAGES = 5;
 
 const sanitizeHistory = (history) => {
     if (!Array.isArray(history)) return [];
@@ -18,7 +18,7 @@ const sanitizeHistory = (history) => {
         .slice(-MAX_HISTORY_MESSAGES)
         .map((msg) => ({
             role: msg.role,
-            content: msg.content.trim()
+            content: msg.content.trim().slice(0, 600)
         }));
 };
 
@@ -60,7 +60,7 @@ const answerQuestion = async (question, history = [], documentIds = []) => {
     const cleanDocumentIds = sanitizeDocumentIds(documentIds);
     const isScoped = cleanDocumentIds.length > 0;
 
-        if (!isScoped) {
+    if (!isScoped) {
         return "No document is attached to this conversation. Please upload a PDF first.";
     }
 
@@ -117,7 +117,7 @@ Instructions:
 - Preserve the terminology and explanations used in the document.
 - You may explain concepts demonstrated through examples or code, even if they are not explicitly defined. Clearly label such explanations as interpretations or additional explanations.
 - Do not invent document content or make unsupported claims.
-- If the document only partly answers the question, first state briefly what the document says, then add a section titled "General Explanation (Outside the Document)" that answers the question fully using your own knowledge.
+- If the document only partly answers the question, first state briefly what the document says, then add a section titled "General Explanation (Outside the Document)" that answers the question concisely using your own knowledge.
 - If the document says nothing relevant, say so in one sentence, then give the answer under "General Explanation (Outside the Document)".
 - Never refuse to answer just because the document lacks a direct comparison or opinion.
 - Never reveal internal reasoning, analysis, planning, or thought processes.
@@ -126,6 +126,7 @@ Instructions:
 - Explain concepts clearly and in a student-friendly manner.
 - Keep answers focused and avoid unnecessary repetition.
 - Format responses using clean Markdown, including headings, bullet points, tables, and fenced code blocks where appropriate.
+- Keep answers under 250 words unless the user asks for more detail. Always finish your last sentence.
 
 Document context:
 ${context}`
@@ -142,13 +143,19 @@ ${context}`
                 keep_alive: "30m",
 
                 options: {
-                    num_predict: -1
+                    num_predict: 700
                 }
             })
         }
     );
 
     const data = await response.json();
+    
+    console.log(
+        "prompt tokens:", data.prompt_eval_count,
+        "| output tokens:", data.eval_count,
+        "| total sec:", (data.total_duration / 1e9).toFixed(1)
+    );
 
     if (!response.ok) {
         throw new Error(data.error || "AI response generation failed.");
@@ -159,6 +166,19 @@ ${context}`
     // Remove any leaked reasoning: everything up to a closing </think>, plus any <think>...</think> blocks
     answer = answer.replace(/^[\s\S]*?<\/think>/i, "");
     answer = answer.replace(/<think>[\s\S]*?<\/think>/gi, "");
+
+    if (data.done_reason === "length") {
+        const lastEnd = Math.max(
+            answer.lastIndexOf(". "),
+            answer.lastIndexOf(".\n"),
+            answer.lastIndexOf("? "),
+            answer.lastIndexOf("! ")
+        );
+        if (lastEnd > 0) {
+            answer = answer.slice(0, lastEnd + 1);
+        }
+        answer += "\n\n*(Answer shortened. Ask me to continue for more.)*";
+    }
 
     return answer.trim();
 };

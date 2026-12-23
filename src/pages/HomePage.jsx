@@ -1,31 +1,95 @@
-import { useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   FileText,
   Image as ImageIcon,
   RotateCcw,
+  Sparkles,
 } from 'lucide-react';
 import logoImg from '../../logo.png';
+import { SUGGESTED_STUDY_ACTIONS } from '../config/studyActions';
 import AskInputBox from '../components/AskInputBox';
-import StudyShortcuts from '../components/StudyShortcuts';
 import MarkdownMessage from '../components/MarkdownMessage';
 import './HomePage.css';
 
+function AiLoadingStatus({ stage, startedAt }) {
+  const [elapsedSeconds, setElapsedSeconds] = useState(() =>
+    startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0
+  );
+
+  useEffect(() => {
+    if (!startedAt) {
+      setElapsedSeconds(0);
+      return undefined;
+    }
+
+    setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    const timerId = setInterval(() => {
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    }, 1000);
+
+    return () => clearInterval(timerId);
+  }, [startedAt]);
+
+  let stageLabel = 'Searching your document...';
+  if (stage === 'preparing') {
+    stageLabel = 'Preparing your study session...';
+  } else if (stage === 'uploading') {
+    stageLabel = 'Uploading and indexing PDF...';
+  } else if (stage === 'searching') {
+    stageLabel = 'Searching your document...';
+  } else if (stage === 'reading') {
+    stageLabel = 'Reading relevant sections...';
+  } else if (stage === 'writing') {
+    stageLabel = 'Writing your answer...';
+  } else if (stage === 'requesting') {
+    if (elapsedSeconds >= 5) {
+      stageLabel = 'Writing your answer...';
+    } else if (elapsedSeconds >= 2) {
+      stageLabel = 'Reading relevant sections...';
+    } else {
+      stageLabel = 'Searching your document...';
+    }
+  }
+
+  return (
+    <div className="chat-thinking" aria-label="Generating response">
+      <span className="chat-thinking__dots" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </span>
+      <span className="chat-thinking__text">{stageLabel}</span>
+      <span className="chat-thinking__timer">{elapsedSeconds}s</span>
+    </div>
+  );
+}
+
 export default function HomePage({
+  documents = [],
+  selectedDocumentIds = [],
+  onSelectExistingDocument,
+  onRemoveSelectedDocument,
   messages,
   draftPrompt,
   onDraftPromptChange,
   onSubmitStudyPrompt,
   onRetryPrompt,
   isAsking,
+  loadingStage,
+  askingStartedAt,
   reducedMotion,
 }) {
+  const [pendingAction, setPendingAction] = useState(null);
   const inputRef = useRef(null);
+  const composerRef = useRef(null);
   const threadEndRef = useRef(null);
-  const navigate = useNavigate();
 
   const hasConversation = messages.length > 0 || isAsking;
+
+  const selectedDocuments = documents.filter((doc) =>
+    selectedDocumentIds.includes(doc.id)
+  );
 
   useEffect(() => {
     if (!hasConversation) return;
@@ -35,13 +99,34 @@ export default function HomePage({
     });
   }, [messages.length, isAsking, hasConversation, reducedMotion]);
 
-  const handleSelectShortcut = (shortcut) => {
-    if (shortcut.id === 'explain') {
-      onDraftPromptChange(shortcut.promptPrefix);
-      inputRef.current?.focus();
+  // Clear pending suggested action if the input is emptied
+  useEffect(() => {
+    if (!draftPrompt.trim() && pendingAction) {
+      setPendingAction(null);
+    }
+  }, [draftPrompt, pendingAction]);
+
+  const handleComposerSubmit = (payload) => {
+    const actionToSend = payload.studyAction || pendingAction || null;
+    setPendingAction(null);
+    onSubmitStudyPrompt({
+      ...payload,
+      studyAction: actionToSend,
+    });
+  };
+
+  const handleSuggestedActionClick = (action) => {
+    if (isAsking) return;
+
+    if (composerRef.current?.hasDocumentContext()) {
+      setPendingAction(null);
+      composerRef.current.submitPreset(action.prompt, action);
       return;
     }
-    navigate(`/materials?tool=${shortcut.section}`);
+
+    setPendingAction(action);
+    onDraftPromptChange(action.prompt);
+    inputRef.current?.focus();
   };
 
   if (!hasConversation) {
@@ -55,19 +140,49 @@ export default function HomePage({
             <p className="home__subheading">
               Understand better. Learn smarter. Prepare confidently.
             </p>
+            <p className="home__description">
+              Attach a PDF using the + button to summarize chapters, generate
+              quizzes and flashcards, or clarify difficult concepts locally.
+            </p>
           </section>
 
           <div className="home__composer">
             <AskInputBox
               value={draftPrompt}
               onChange={onDraftPromptChange}
-              onSubmitPrompt={onSubmitStudyPrompt}
+              onSubmitPrompt={handleComposerSubmit}
               inputRef={inputRef}
+              composerRef={composerRef}
               isSubmitting={isAsking}
+              availableDocuments={documents}
+              selectedDocuments={selectedDocuments}
+              onSelectExistingDocument={onSelectExistingDocument}
+              onRemoveSelectedDocument={onRemoveSelectedDocument}
             />
-          </div>
 
-          <StudyShortcuts onSelectShortcut={handleSelectShortcut} />
+            <div
+              className="home__suggestions"
+              aria-label="Suggested study prompts"
+            >
+              {SUGGESTED_STUDY_ACTIONS.map((action) => {
+                const isSelected = pendingAction?.id === action.id;
+                return (
+                  <button
+                    key={action.id}
+                    type="button"
+                    className={`home__suggestion-chip ${
+                      isSelected ? 'is-selected' : ''
+                    }`}
+                    onClick={() => handleSuggestedActionClick(action)}
+                    disabled={isAsking}
+                  >
+                    <Sparkles size={12} aria-hidden="true" />
+                    <span>{action.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -137,7 +252,9 @@ export default function HomePage({
                           onRetryPrompt(
                             msg.id,
                             msg.retryQuestion,
-                            msg.retryHistory
+                            msg.retryHistory,
+                            msg.studyAction || null,
+                            msg.retrySourceMessageId || null
                           )
                         }
                         disabled={isAsking}
@@ -166,16 +283,10 @@ export default function HomePage({
                 />
                 <span className="chat-assistant-name">DocuMind</span>
               </div>
-              <div className="chat-thinking" aria-label="Generating response">
-                <span className="chat-thinking__dots" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                </span>
-                <span className="chat-thinking__text">
-                  Reviewing your study materials...
-                </span>
-              </div>
+              <AiLoadingStatus
+                stage={loadingStage}
+                startedAt={askingStartedAt}
+              />
             </div>
           )}
 
@@ -188,9 +299,12 @@ export default function HomePage({
           <AskInputBox
             value={draftPrompt}
             onChange={onDraftPromptChange}
-            onSubmitPrompt={onSubmitStudyPrompt}
+            onSubmitPrompt={handleComposerSubmit}
             inputRef={inputRef}
             isSubmitting={isAsking}
+            availableDocuments={documents}
+            selectedDocuments={[]}
+            onSelectExistingDocument={onSelectExistingDocument}
           />
         </div>
       </div>

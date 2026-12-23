@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Navigate,
   Route,
@@ -128,7 +128,18 @@ export default function App() {
 
   const [messages, setMessages] = useState([]);
   const [activeChatId, setActiveChatId] = useState(null);
+  const [selectedDocumentIds, setSelectedDocumentIds] = useState([]);
   const [isAsking, setIsAsking] = useState(false);
+  const [loadingStage, setLoadingStage] = useState(null);
+  const [askingStartedAt, setAskingStartedAt] = useState(null);
+  const [isQuickUploading, setIsQuickUploading] = useState(false);
+  const [systemStatus, setSystemStatus] = useState({
+    checking: true,
+    backend: false,
+    database: 'disconnected',
+    ollama: 'disconnected',
+    model: null,
+  });
   const activeRequestIdRef = useRef(0);
   const activeChatIdRef = useRef(null);
   activeChatIdRef.current = activeChatId;
@@ -265,6 +276,56 @@ export default function App() {
     fetchChats();
   }, []);
 
+  const fetchSystemHealth = useCallback(async () => {
+    try {
+      const response = await fetch('http://localhost:5000/api/health', {
+        signal: AbortSignal.timeout(3500),
+      });
+      if (!response.ok) {
+        throw new Error('Health check failed');
+      }
+      const data = await response.json();
+      setSystemStatus({
+        checking: false,
+        backend: Boolean(data.backend ?? true),
+        database: data.database || 'disconnected',
+        ollama: data.ollama || 'disconnected',
+        model: data.model || null,
+      });
+    } catch {
+      setSystemStatus({
+        checking: false,
+        backend: false,
+        database: 'disconnected',
+        ollama: 'disconnected',
+        model: null,
+      });
+    }
+  }, []);
+
+  // Poll backend/Ollama/MongoDB health conservatively while tab is visible
+  useEffect(() => {
+    fetchSystemHealth();
+
+    const intervalId = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchSystemHealth();
+      }
+    }, 30000);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        fetchSystemHealth();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [fetchSystemHealth]);
+
   const handleUpdateSettings = (patch) => {
     setSettings((prev) => ({ ...prev, ...patch }));
   };
@@ -369,6 +430,7 @@ export default function App() {
     }
 
     setDocuments((prev) => prev.filter((doc) => doc.id !== docId));
+    setSelectedDocumentIds((prev) => prev.filter((id) => id !== docId));
     setActiveDoc((prev) => (prev && prev.id === docId ? null : prev));
   };
 
@@ -565,11 +627,15 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
     const tempChatId = existingChatId || `temp-chat-${Date.now()}`;
     let persistedChatId = existingChatId;
 
-    // Preserve documents already associated with this conversation
-    const existingDocumentIds = existingChat?.documentIds || [];
+    // Preserve documents already associated with this conversation or pre-selected on Home
+    const existingDocumentIds = existingChat
+      ? existingChat.documentIds || []
+      : selectedDocumentIds;
 
     setMessages(messagesWithUser);
     setIsAsking(true);
+    setAskingStartedAt(Date.now());
+    setLoadingStage('preparing');
 
     if (!existingChatId) {
       setActiveChatId(tempChatId);
@@ -638,6 +704,9 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
       let uploadedDocuments = [];
 
       if (attachments.length > 0) {
+        if (requestId === activeRequestIdRef.current) {
+          setLoadingStage('uploading');
+        }
         uploadedDocuments = await handleUploadDocuments(
           attachments.map((item) => item.file),
           { skipPostUploadAction: true, throwOnError: true }
@@ -652,6 +721,10 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
         ]),
       ];
 
+      if (requestId === activeRequestIdRef.current) {
+        setSelectedDocumentIds(documentIds);
+      }
+
       // Persist the complete document list for this conversation
       const chatWithDocuments = await updateChatInBackend(persistedChatId, {
         documentIds,
@@ -664,6 +737,10 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
       );
 
       if (!trimmedText) return;
+
+      if (requestId === activeRequestIdRef.current) {
+        setLoadingStage('requesting');
+      }
 
       // Ask using all PDFs associated with this conversation
       const answer = await requestRagAnswer(
@@ -722,6 +799,8 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
     } finally {
       if (requestId === activeRequestIdRef.current) {
         setIsAsking(false);
+        setLoadingStage(null);
+        setAskingStartedAt(null);
       }
     }
 };
@@ -732,9 +811,13 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
     const baseMessages = messages.filter((msg) => msg.id !== errorMsgId);
     const requestId = ++activeRequestIdRef.current;
     let targetChatId = activeChatId;
+    const currentChat = chats.find((c) => c.id === targetChatId);
+    const retryDocumentIds = currentChat?.documentIds || selectedDocumentIds;
 
     setMessages(baseMessages);
     setIsAsking(true);
+    setAskingStartedAt(Date.now());
+    setLoadingStage('requesting');
 
     try {
       if (!targetChatId || String(targetChatId).startsWith('temp-chat-')) {
@@ -742,6 +825,7 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
           title: question,
           documentName: 'General Study Workspace',
           messages: baseMessages,
+          documentIds: retryDocumentIds,
         });
         targetChatId = savedChat.id;
         setChats((prev) => [savedChat, ...prev]);
@@ -750,7 +834,11 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
         }
       }
 
-      const answer = await requestRagAnswer(question, historyForRequest || []);
+      const answer = await requestRagAnswer(
+        question,
+        historyForRequest || [],
+        retryDocumentIds
+      );
       const assistantMessage = {
         id: `msg-assistant-${Date.now()}`,
         role: 'assistant',
@@ -788,6 +876,8 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
     } finally {
       if (requestId === activeRequestIdRef.current) {
         setIsAsking(false);
+        setLoadingStage(null);
+        setAskingStartedAt(null);
       }
     }
   };
@@ -798,7 +888,12 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
 
     activeRequestIdRef.current += 1;
     setIsAsking(false);
+    setLoadingStage(null);
+    setAskingStartedAt(null);
     setActiveChatId(targetChat.id);
+    setSelectedDocumentIds(
+      Array.isArray(targetChat.documentIds) ? targetChat.documentIds : []
+    );
     setMessages(Array.isArray(targetChat.messages) ? targetChat.messages : []);
     navigate('/');
   };
@@ -806,11 +901,39 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
   const handleNewChat = () => {
     activeRequestIdRef.current += 1;
     setIsAsking(false);
+    setLoadingStage(null);
+    setAskingStartedAt(null);
     setMessages([]);
     setActiveChatId(null);
+    setSelectedDocumentIds([]);
+  };
+
+  const handleQuickUploadToHome = async (files) => {
+    if (!files || files.length === 0 || isQuickUploading) return;
+    setIsQuickUploading(true);
+    try {
+      const uploaded = await handleUploadDocuments(files, {
+        skipPostUploadAction: true,
+        throwOnError: false,
+      });
+      if (uploaded.length > 0) {
+        setSelectedDocumentIds((prev) => [
+          ...new Set([...prev, ...uploaded.map((d) => d.id)]),
+        ]);
+      }
+    } finally {
+      setIsQuickUploading(false);
+    }
   };
 
   const handleStudyWithDoc = (doc) => {
+    activeRequestIdRef.current += 1;
+    setIsAsking(false);
+    setLoadingStage(null);
+    setAskingStartedAt(null);
+    setMessages([]);
+    setActiveChatId(null);
+    setSelectedDocumentIds([doc.id]);
     setDraftPrompt(`Help me understand key concepts from "${doc.name}": `);
     navigate('/');
   };
@@ -840,6 +963,8 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
           onOpenSidebar={() => setIsSidebarOpen(true)}
           pageTitle={pageTitle}
           displayName={settings.displayName}
+          systemStatus={systemStatus}
+          onRefreshStatus={fetchSystemHealth}
         />
 
         <main className="app-content">
@@ -848,12 +973,19 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
               path="/"
               element={
                 <HomePage
+                  documents={documents}
+                  selectedDocumentIds={selectedDocumentIds}
+                  onSelectDocumentIds={setSelectedDocumentIds}
+                  onQuickUpload={handleQuickUploadToHome}
+                  isQuickUploading={isQuickUploading}
                   messages={messages}
                   draftPrompt={draftPrompt}
                   onDraftPromptChange={setDraftPrompt}
                   onSubmitStudyPrompt={handleSubmitStudyPrompt}
                   onRetryPrompt={handleRetryPrompt}
                   isAsking={isAsking}
+                  loadingStage={loadingStage}
+                  askingStartedAt={askingStartedAt}
                   reducedMotion={resolvedReducedMotion}
                 />
               }

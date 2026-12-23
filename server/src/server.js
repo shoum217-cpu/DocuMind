@@ -14,6 +14,7 @@ require("dotenv").config();
 const connectDB = require("./config/db");
 const Document = require("./models/Document");
 const Chat = require("./models/Chat");
+const StudyMaterial = require("./models/StudyMaterial");
 
 const app = express();
 
@@ -53,10 +54,29 @@ app.get("/", (req, res) => {
     res.send("DocuMind Backend is running!");
 });
 
-app.get("/api/health", (req, res) => {
-    res.json({
-        status: "OK",
-        message: "Backend is working!"
+app.get("/api/health", async (req, res) => {
+    const dbConnected = mongoose.connection.readyState === 1;
+    const model = process.env.LLM_MODEL || null;
+    let ollamaReachable = false;
+
+    if (process.env.OLLAMA_URL) {
+        try {
+            const ollamaResponse = await fetch(`${process.env.OLLAMA_URL}/api/tags`, {
+                signal: AbortSignal.timeout(2000)
+            });
+            ollamaReachable = ollamaResponse.ok;
+        } catch {
+            ollamaReachable = false;
+        }
+    }
+
+    res.status(200).json({
+        status: dbConnected && ollamaReachable ? "OK" : "DEGRADED",
+        message: "Backend is working!",
+        backend: true,
+        database: dbConnected ? "connected" : "disconnected",
+        ollama: ollamaReachable ? "connected" : "disconnected",
+        model: model
     });
 });
 
@@ -456,6 +476,193 @@ app.delete("/api/chats/:id", async (req, res) => {
         console.error("Delete Chat Error:", error);
         res.status(500).json({
             message: error.message || "Failed to delete conversation."
+        });
+    }
+});
+
+const VALID_MATERIAL_CATEGORIES = new Set([
+    "summaries",
+    "flashcards",
+    "quizzes",
+    "notes"
+]);
+
+app.get("/api/study-materials", async (req, res) => {
+    try {
+        const { category } = req.query;
+        const filter = {};
+
+        if (category && category !== "all") {
+            if (!VALID_MATERIAL_CATEGORIES.has(category)) {
+                return res.status(400).json({
+                    message: "Invalid study material category."
+                });
+            }
+            filter.category = category;
+        }
+
+        const materials = await StudyMaterial.find(filter).sort({
+            createdAt: -1
+        });
+
+        res.status(200).json({
+            materials: materials
+        });
+    } catch (error) {
+        console.error("Fetch Study Materials Error:", error);
+        res.status(500).json({
+            message: error.message || "Failed to fetch study materials."
+        });
+    }
+});
+
+app.post("/api/study-materials", async (req, res) => {
+    try {
+        const {
+            title,
+            category,
+            actionType,
+            content,
+            excerpt,
+            sourceDocumentIds,
+            sourceDocumentName,
+            chatId,
+            sourceMessageId
+        } = req.body;
+
+        if (!title || typeof title !== "string" || !title.trim()) {
+            return res.status(400).json({
+                message: "Study material title is required."
+            });
+        }
+
+        if (!VALID_MATERIAL_CATEGORIES.has(category)) {
+            return res.status(400).json({
+                message: "Invalid study material category."
+            });
+        }
+
+        if (!actionType || typeof actionType !== "string" || !actionType.trim()) {
+            return res.status(400).json({
+                message: "Action type is required."
+            });
+        }
+
+        if (!content || typeof content !== "string" || !content.trim()) {
+            return res.status(400).json({
+                message: "Study material content is required."
+            });
+        }
+
+        const validDocumentIds = [];
+        if (sourceDocumentIds !== undefined) {
+            if (!Array.isArray(sourceDocumentIds)) {
+                return res.status(400).json({
+                    message: "sourceDocumentIds must be an array."
+                });
+            }
+            for (const docId of sourceDocumentIds) {
+                if (!mongoose.Types.ObjectId.isValid(docId)) {
+                    return res.status(400).json({
+                        message: "Invalid source document ID."
+                    });
+                }
+                const strId = String(docId);
+                if (!validDocumentIds.includes(strId)) {
+                    validDocumentIds.push(strId);
+                }
+            }
+        }
+
+        let validChatId = null;
+        if (chatId) {
+            if (!mongoose.Types.ObjectId.isValid(chatId)) {
+                return res.status(400).json({
+                    message: "Invalid chat ID."
+                });
+            }
+            validChatId = String(chatId);
+        }
+
+        const cleanSourceMessageId =
+            typeof sourceMessageId === "string" && sourceMessageId.trim()
+                ? sourceMessageId.trim()
+                : null;
+
+        const payload = {
+            title: title.trim(),
+            category,
+            actionType: actionType.trim(),
+            content: content.trim(),
+            excerpt: typeof excerpt === "string" ? excerpt.trim() : "",
+            sourceDocumentIds: validDocumentIds,
+            sourceDocumentName:
+                typeof sourceDocumentName === "string" && sourceDocumentName.trim()
+                    ? sourceDocumentName.trim()
+                    : "General Study Workspace",
+            chatId: validChatId,
+            sourceMessageId: cleanSourceMessageId,
+            updatedAt: new Date()
+        };
+
+        // Prevent duplicate entries when retrying the same message in a conversation
+        if (validChatId && cleanSourceMessageId) {
+            const existingOrUpdated = await StudyMaterial.findOneAndUpdate(
+                { chatId: validChatId, sourceMessageId: cleanSourceMessageId },
+                {
+                    $set: payload,
+                    $setOnInsert: { createdAt: new Date() }
+                },
+                { new: true, upsert: true, runValidators: true }
+            );
+
+            return res.status(201).json({
+                material: existingOrUpdated
+            });
+        }
+
+        const created = await StudyMaterial.create({
+            ...payload,
+            createdAt: new Date()
+        });
+
+        res.status(201).json({
+            material: created
+        });
+    } catch (error) {
+        console.error("Create Study Material Error:", error);
+        res.status(500).json({
+            message: error.message || "Failed to save study material."
+        });
+    }
+});
+
+app.delete("/api/study-materials/:id", async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({
+                message: "Invalid study material ID."
+            });
+        }
+
+        const deleted = await StudyMaterial.findByIdAndDelete(id);
+
+        if (!deleted) {
+            return res.status(404).json({
+                message: "Study material not found."
+            });
+        }
+
+        res.status(200).json({
+            message: "Study material deleted.",
+            deletedMaterialId: deleted._id
+        });
+    } catch (error) {
+        console.error("Delete Study Material Error:", error);
+        res.status(500).json({
+            message: error.message || "Failed to delete study material."
         });
     }
 });
