@@ -10,6 +10,10 @@ import logoImg from '../../logo.png';
 import { SUGGESTED_STUDY_ACTIONS } from '../config/studyActions';
 import AskInputBox from '../components/AskInputBox';
 import MarkdownMessage from '../components/MarkdownMessage';
+import MessageActions, {
+  getCleanResponseText,
+  getMessageVersionInfo,
+} from '../components/chat/MessageActions';
 import './HomePage.css';
 
 function AiLoadingStatus({ stage, startedAt }) {
@@ -75,21 +79,32 @@ export default function HomePage({
   onDraftPromptChange,
   onSubmitStudyPrompt,
   onRetryPrompt,
+  onRegenerateMessage,
+  onSwitchMessageVersion,
+  activeChatId,
   isAsking,
+  regeneratingMessageId = null,
   loadingStage,
   askingStartedAt,
   reducedMotion,
 }) {
   const [pendingAction, setPendingAction] = useState(null);
+  const [openActionMenuMsgId, setOpenActionMenuMsgId] = useState(null);
   const inputRef = useRef(null);
   const composerRef = useRef(null);
   const threadEndRef = useRef(null);
 
   const hasConversation = messages.length > 0 || isAsking;
+  const isBusy = isAsking || Boolean(regeneratingMessageId);
 
   const selectedDocuments = documents.filter((doc) =>
     selectedDocumentIds.includes(doc.id)
   );
+
+  // Close open message action menu when switching conversations or clearing chat
+  useEffect(() => {
+    setOpenActionMenuMsgId(null);
+  }, [activeChatId, hasConversation]);
 
   useEffect(() => {
     if (!hasConversation) return;
@@ -116,7 +131,7 @@ export default function HomePage({
   };
 
   const handleSuggestedActionClick = (action) => {
-    if (isAsking) return;
+    if (isBusy) return;
 
     if (composerRef.current?.hasDocumentContext()) {
       setPendingAction(null);
@@ -153,7 +168,7 @@ export default function HomePage({
               onSubmitPrompt={handleComposerSubmit}
               inputRef={inputRef}
               composerRef={composerRef}
-              isSubmitting={isAsking}
+              isSubmitting={isBusy}
               availableDocuments={documents}
               selectedDocuments={selectedDocuments}
               onSelectExistingDocument={onSelectExistingDocument}
@@ -174,7 +189,7 @@ export default function HomePage({
                       isSelected ? 'is-selected' : ''
                     }`}
                     onClick={() => handleSuggestedActionClick(action)}
-                    disabled={isAsking}
+                    disabled={isBusy}
                   >
                     <Sparkles size={12} aria-hidden="true" />
                     <span>{action.label}</span>
@@ -257,7 +272,7 @@ export default function HomePage({
                             msg.retrySourceMessageId || null
                           )
                         }
-                        disabled={isAsking}
+                        disabled={isBusy}
                       >
                         <RotateCcw size={13} />
                         <span>Retry</span>
@@ -266,7 +281,34 @@ export default function HomePage({
                   </div>
                 ) : (
                   <div className="chat-assistant-body">
-                    <MarkdownMessage content={msg.content} />
+                    {(() => {
+                      const { displayedContent } = getMessageVersionInfo(msg);
+                      const hasVisibleContent = Boolean(
+                        getCleanResponseText(displayedContent).trim()
+                      );
+
+                      return (
+                        <>
+                          <MarkdownMessage content={displayedContent} />
+                          {hasVisibleContent && (
+                            <MessageActions
+                              message={msg}
+                              onRetry={onRegenerateMessage}
+                              onVersionChange={onSwitchMessageVersion}
+                              isRegenerating={regeneratingMessageId === msg.id}
+                              isBusy={isBusy}
+                              isMenuOpen={openActionMenuMsgId === msg.id}
+                              onToggleMenu={(id) =>
+                                setOpenActionMenuMsgId((prev) =>
+                                  prev === id ? null : id
+                                )
+                              }
+                              onCloseMenu={() => setOpenActionMenuMsgId(null)}
+                            />
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 )}
               </div>
@@ -301,7 +343,7 @@ export default function HomePage({
             onChange={onDraftPromptChange}
             onSubmitPrompt={handleComposerSubmit}
             inputRef={inputRef}
-            isSubmitting={isAsking}
+            isSubmitting={isBusy}
             availableDocuments={documents}
             selectedDocuments={[]}
             onSelectExistingDocument={onSelectExistingDocument}

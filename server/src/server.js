@@ -1,4 +1,16 @@
+require("dotenv").config();
+if (!process.env.JWT_SECRET) {
+    throw new Error("JWT_SECRET is missing from .env");
+}
+
+if (!process.env.JWT_EXPIRES_IN) {
+    throw new Error("JWT_EXPIRES_IN is missing from .env");
+}
 const answerQuestion = require("./utils/answerQuestion");
+const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
+const User = require("./models/User");
+const authMiddleware = require("./middleware/authMiddleware");
 const chunkText = require("./utils/chunkText");
 const generateEmbedding = require("./utils/generateEmbedding");
 const Chunk = require("./models/Chunk");
@@ -9,12 +21,66 @@ const fs = require("fs/promises");
 const mongoose = require("mongoose");
 const express = require("express");
 const cors = require("cors");
-require("dotenv").config();
 
 const connectDB = require("./config/db");
 const Document = require("./models/Document");
 const Chat = require("./models/Chat");
 const StudyMaterial = require("./models/StudyMaterial");
+const {
+    AVATARS_DIR,
+    ALLOWED_MIME_TYPES,
+    MAX_SOURCE_FILE_BYTES,
+    MAX_PROCESSED_FILE_BYTES,
+    MAX_IMAGE_DIMENSION,
+    MAX_PROCESSED_DIMENSION,
+    validateImageBuffer,
+    resolveAvatarPath,
+    generateAvatarFilename,
+    sanitizeAvatarEdits
+} = require("./utils/avatarValidation");
+
+const validateOwnedDocuments = async (documentIds, userId) => {
+    if (!Array.isArray(documentIds)) {
+        return false;
+    }
+
+    const uniqueIds = [...new Set(documentIds)];
+
+    if (!uniqueIds.every((id) =>
+        mongoose.Types.ObjectId.isValid(id)
+    )) {
+        return false;
+    }
+
+    if (uniqueIds.length === 0) {
+        return true;
+    }
+
+    const count = await Document.countDocuments({
+        _id: { $in: uniqueIds },
+        userId: userId
+    });
+
+    return count === uniqueIds.length;
+};
+
+const collectMessageDocumentIds = (messages) => {
+    const ids = [];
+    if (!Array.isArray(messages)) return ids;
+
+    for (const msg of messages) {
+        if (msg && Array.isArray(msg.documentIds)) {
+            for (const docId of msg.documentIds) {
+                const strId = String(docId);
+                if (!ids.includes(strId)) {
+                    ids.push(strId);
+                }
+            }
+        }
+    }
+
+    return ids;
+};
 
 const app = express();
 
@@ -46,6 +112,59 @@ const upload = multer({
         fileSize: 20 * 1024 * 1024
     }
 });
+
+const avatarUpload = multer({
+    storage: multer.memoryStorage(),
+    fileFilter: (req, file, cb) => {
+        if (ALLOWED_MIME_TYPES.has(file.mimetype)) {
+            cb(null, true);
+        } else {
+            cb(new Error("Only JPG, PNG, and WEBP profile images are allowed."));
+        }
+    },
+    limits: {
+        fileSize: MAX_SOURCE_FILE_BYTES,
+        files: 2
+    }
+});
+
+const formatAvatarResponse = (avatar) => {
+    if (!avatar || !avatar.filename) {
+        return {
+            hasAvatar: false,
+            cornerRadius:
+                typeof avatar?.cornerRadius === "number" ? avatar.cornerRadius : 25,
+            edits: null,
+            width: 0,
+            height: 0,
+            updatedAt: null
+        };
+    }
+
+    return {
+        hasAvatar: true,
+        cornerRadius:
+            typeof avatar.cornerRadius === "number" ? avatar.cornerRadius : 25,
+        edits: avatar.edits || null,
+        width: avatar.width || 0,
+        height: avatar.height || 0,
+        updatedAt: avatar.updatedAt || null
+    };
+};
+
+const safeDeleteAvatarFiles = async (filenames) => {
+    for (const name of filenames) {
+        const filePath = resolveAvatarPath(name);
+        if (!filePath) continue;
+        try {
+            await fs.unlink(filePath);
+        } catch (err) {
+            if (err.code !== "ENOENT") {
+                console.error("Failed to delete avatar file:", err.message);
+            }
+        }
+    }
+};
 
 app.use(cors());
 app.use(express.json());
@@ -80,12 +199,145 @@ app.get("/api/health", async (req, res) => {
     });
 });
 
+app.post("/api/auth/register", async (req, res) => {
+    try {
+        const { username, email, password } = req.body;
+
+        // Validate required fields
+        if (typeof username !== "string" || typeof password !== "string" || !username.trim() || !password) {
+            return res.status(400).json({
+                message: "Username and password are required."
+            });
+        }
+
+        if (password.length < 8) {
+            return res.status(400).json({
+                message: "Password must be at least 8 characters long."
+            });
+        }
+
+        const normalizedUsername = username.trim().toLowerCase();
+        const normalizedEmail = email?.trim().toLowerCase();
+
+        // Check if username or email already exists
+        const existingUser = await User.findOne({
+            $or: [
+                { username: normalizedUsername },
+                ...(normalizedEmail ? [{ email: normalizedEmail }] : [])
+            ]
+        });
+
+        if (existingUser) {
+            return res.status(409).json({
+                message: "Username or email already exists."
+            });
+        }
+
+        // Hash password
+        const passwordHash = await bcrypt.hash(password, 12);
+
+        // Create user
+        const user = await User.create({
+            username: normalizedUsername,
+            ...(normalizedEmail ? { email: normalizedEmail } : {}),
+            passwordHash
+        });
+
+        res.status(201).json({
+            message: "Account created successfully.",
+            user: {
+                id: user._id,
+                username: user.username,
+                email: user.email || null
+            }
+        });
+
+    } catch (error) {
+        console.error("Registration error:", error);
+
+        res.status(500).json({
+            message: "Something went wrong during registration."
+        });
+    }
+});
+
+app.post("/api/auth/login", async (req, res) => {
+    try {
+        const { login, password } = req.body;
+
+        if (
+            typeof login !== "string" ||
+            typeof password !== "string" ||
+            !login.trim() ||
+            !password
+        ) {
+            return res.status(400).json({
+                message: "Username/email and password are required."
+            });
+        }
+
+        // Find user by username or email
+        const normalizedLogin = login.trim().toLowerCase();
+
+        const user = await User.findOne({
+            $or: [
+                { username: normalizedLogin },
+                { email: normalizedLogin }
+            ]
+        });
+
+        if (!user) {
+            return res.status(401).json({
+                message: "Invalid username/email or password."
+            });
+        }
+
+        // Compare password with stored hash
+        const isPasswordValid = await bcrypt.compare(
+            password,
+            user.passwordHash
+        );
+
+        if (!isPasswordValid) {
+            return res.status(401).json({
+                message: "Invalid username/email or password."
+            });
+        }
+
+        // Generate JWT token
+        const token = jwt.sign(
+            { userId: user._id },
+            process.env.JWT_SECRET,
+            { expiresIn: process.env.JWT_EXPIRES_IN || "30d" }
+        );
+
+        res.status(200).json({
+            message: "Login successful.",
+            token,
+            user: {
+                id: user._id,
+                username: user.username,
+                email: user.email || null
+            }
+        });
+
+    } catch (error) {
+        console.error("Login error:", error);
+
+        res.status(500).json({
+            message: "Something went wrong during login."
+        });
+    }
+});
+
 const PORT = process.env.PORT || 5000;
 
 
-app.get("/api/documents", async (req, res) => {
+app.get("/api/documents", authMiddleware, async (req, res) => {
     try {
-        const documents = await Document.find().sort({ uploadedAt: -1 });
+        const documents = await Document.find({
+            userId: req.user.userId
+        }).sort({ uploadedAt: -1 });
 
         res.status(200).json({
             documents: documents
@@ -98,9 +350,12 @@ app.get("/api/documents", async (req, res) => {
     }
 });
 
-app.get("/api/documents/:id/file", async (req, res) => {
+app.get("/api/documents/:id/file", authMiddleware, async (req, res) => {
     try {
-        const document = await Document.findById(req.params.id);
+        const document = await Document.findOne({
+            _id: req.params.id,
+            userId: req.user.userId
+        });
 
         if (!document) {
             return res.status(404).json({
@@ -125,7 +380,7 @@ app.get("/api/documents/:id/file", async (req, res) => {
     }
 });
 
-app.delete("/api/documents/:id", async (req, res) => {
+app.delete("/api/documents/:id", authMiddleware, async (req, res) => {
     try {
         const { id } = req.params;
 
@@ -135,7 +390,10 @@ app.delete("/api/documents/:id", async (req, res) => {
             });
         }
 
-        const document = await Document.findById(id);
+        const document = await Document.findOne({
+            _id: id,
+            userId: req.user.userId
+        });
 
         if (!document) {
             return res.status(404).json({
@@ -168,8 +426,15 @@ app.delete("/api/documents/:id", async (req, res) => {
         }
 
         // Delete only chunks belonging to this document, then delete the document record
-        const chunkDeleteResult = await Chunk.deleteMany({ documentId: document._id });
-        await Document.findByIdAndDelete(document._id);
+        const chunkDeleteResult = await Chunk.deleteMany({
+            documentId: document._id,
+            userId: req.user.userId
+        });
+
+        await Document.findOneAndDelete({
+            _id: document._id,
+            userId: req.user.userId
+        });
 
         res.status(200).json({
             message: "Document deleted permanently.",
@@ -184,57 +449,63 @@ app.delete("/api/documents/:id", async (req, res) => {
     }
 });
 
-app.post("/api/documents/upload", upload.single("file"), async (req, res) => {
-    try {
-        if (!req.file) {
-            return res.status(400).json({
-                message: "Please upload a PDF file."
+app.post(
+    "/api/documents/upload",
+    authMiddleware,
+    upload.single("file"),
+    async (req, res) => {
+        try {
+            if (!req.file) {
+                return res.status(400).json({
+                    message: "Please upload a PDF file."
+                });
+            }
+
+            // Extract text from PDF
+            const extractedText = await extractPDF(req.file.path);
+
+            // Save document in MongoDB
+            const newDocument = await Document.create({
+                userId: req.user.userId,
+                filename: req.file.filename,
+                originalName: req.file.originalname,
+                fileSize: req.file.size,
+                filePath: `uploads/${req.file.filename}`,
+                extractedText: extractedText
+            });
+
+            // Split extracted text into chunks
+            const chunks = chunkText(extractedText);
+
+            // Generate embeddings and save chunks
+            for (let i = 0; i < chunks.length; i++) {
+                const embedding = await generateEmbedding(chunks[i]);
+
+                await Chunk.create({
+                    userId: req.user.userId,
+                    documentId: newDocument._id,
+                    text: chunks[i],
+                    embedding: embedding,
+                    chunkIndex: i
+                });
+            }
+
+            res.status(201).json({
+                message: "PDF uploaded and processed successfully!",
+                document: newDocument,
+                totalChunks: chunks.length
+            });
+
+        } catch (error) {
+            console.error("Upload Error:", error);
+
+            res.status(500).json({
+                message: error.message
             });
         }
+    });
 
-        // Extract text from PDF
-        const extractedText = await extractPDF(req.file.path);
-
-        // Save document in MongoDB
-        const newDocument = await Document.create({
-            filename: req.file.filename,
-            originalName: req.file.originalname,
-            fileSize: req.file.size,
-            filePath: `uploads/${req.file.filename}`,
-            extractedText: extractedText
-        });
-
-        // Split extracted text into chunks
-        const chunks = chunkText(extractedText);
-
-        // Generate embeddings and save chunks
-        for (let i = 0; i < chunks.length; i++) {
-            const embedding = await generateEmbedding(chunks[i]);
-
-            await Chunk.create({
-                documentId: newDocument._id,
-                text: chunks[i],
-                embedding: embedding,
-                chunkIndex: i
-            });
-        }
-
-        res.status(201).json({
-            message: "PDF uploaded and processed successfully!",
-            document: newDocument,
-            totalChunks: chunks.length
-        });
-
-    } catch (error) {
-        console.error("Upload Error:", error);
-
-        res.status(500).json({
-            message: error.message
-        });
-    }
-});
-
-app.post("/api/ai/chat", async (req, res) => {
+app.post("/api/ai/chat", authMiddleware, async (req, res) => {
     try {
         const { prompt } = req.body;
 
@@ -283,7 +554,7 @@ app.post("/api/ai/chat", async (req, res) => {
     }
 });
 
-app.post("/api/ai/ask", async (req, res) => {
+app.post("/api/ai/ask", authMiddleware, async (req, res) => {
     try {
         const { question, history, documentIds } = req.body;
 
@@ -295,7 +566,7 @@ app.post("/api/ai/ask", async (req, res) => {
 
         const safeHistory = Array.isArray(history) ? history : [];
         const safeDocumentIds = Array.isArray(documentIds) ? documentIds : [];
-        const answer = await answerQuestion(question, safeHistory, safeDocumentIds);
+        const answer = await answerQuestion(question, safeHistory, safeDocumentIds, req.user.userId);
 
         res.json({
             answer: answer
@@ -310,9 +581,11 @@ app.post("/api/ai/ask", async (req, res) => {
     }
 });
 
-app.get("/api/chats", async (req, res) => {
+app.get("/api/chats", authMiddleware, async (req, res) => {
     try {
-        const chats = await Chat.find().sort({ updatedAt: -1 });
+        const chats = await Chat.find({ //this means now only fetch the logged-in user's chats
+            userId: req.user.userId
+        }).sort({ updatedAt: -1 });
 
         res.status(200).json({
             chats: chats
@@ -325,7 +598,7 @@ app.get("/api/chats", async (req, res) => {
     }
 });
 
-app.post("/api/chats", async (req, res) => {
+app.post("/api/chats", authMiddleware, async (req, res) => {
     try {
         const { title, documentName, messages, pinned, documentIds } = req.body;
 
@@ -342,7 +615,32 @@ app.post("/api/chats", async (req, res) => {
         }
 
         const now = new Date();
+        const documentsAreOwned = await validateOwnedDocuments(
+            documentIds ?? [],
+            req.user.userId
+        );
+
+        if (!documentsAreOwned) {
+            return res.status(400).json({
+                message: "Invalid or inaccessible documents."
+            });
+        }
+
+        const perMessageDocIds = collectMessageDocumentIds(messages);
+        if (perMessageDocIds.length > 0) {
+            const msgDocsOwned = await validateOwnedDocuments(
+                perMessageDocIds,
+                req.user.userId
+            );
+            if (!msgDocsOwned) {
+                return res.status(400).json({
+                    message: "Invalid or inaccessible message document references."
+                });
+            }
+        }
+
         const newChat = await Chat.create({
+            userId: req.user.userId,
             title: title.trim(),
             documentName:
                 typeof documentName === "string" && documentName.trim()
@@ -367,7 +665,7 @@ app.post("/api/chats", async (req, res) => {
 });
 
 
-app.patch("/api/chats/:id", async (req, res) => {
+app.patch("/api/chats/:id", authMiddleware, async (req, res) => {
     try {
         const { id } = req.params;
 
@@ -399,6 +697,50 @@ app.patch("/api/chats/:id", async (req, res) => {
                 });
             }
 
+            const perMessageDocIds = collectMessageDocumentIds(messages);
+            if (perMessageDocIds.length > 0) {
+                if (
+                    !perMessageDocIds.every((docId) =>
+                        mongoose.Types.ObjectId.isValid(docId)
+                    )
+                ) {
+                    return res.status(400).json({
+                        message: "Invalid document ID in messages."
+                    });
+                }
+
+                const existingChat = await Chat.findOne({
+                    _id: id,
+                    userId: req.user.userId
+                }).select("documentIds messages.documentIds");
+
+                if (!existingChat) {
+                    return res.status(404).json({
+                        message: "Conversation not found."
+                    });
+                }
+
+                const alreadyLinkedIds = new Set([
+                    ...(existingChat.documentIds || []).map((d) => String(d)),
+                    ...collectMessageDocumentIds(existingChat.messages)
+                ]);
+                const newlyReferencedIds = perMessageDocIds.filter(
+                    (docId) => !alreadyLinkedIds.has(docId)
+                );
+
+                if (newlyReferencedIds.length > 0) {
+                    const msgDocsOwned = await validateOwnedDocuments(
+                        newlyReferencedIds,
+                        req.user.userId
+                    );
+                    if (!msgDocsOwned) {
+                        return res.status(400).json({
+                            message: "Invalid or inaccessible message document references."
+                        });
+                    }
+                }
+            }
+
             updates.messages = messages;
             updates.updatedAt = new Date();
         }
@@ -424,11 +766,24 @@ app.patch("/api/chats/:id", async (req, res) => {
                 }
             }
 
+            const documentsAreOwned = await validateOwnedDocuments(
+                validIds,
+                req.user.userId
+            );
+
+            if (!documentsAreOwned) {
+                return res.status(400).json({
+                    message: "Invalid or inaccessible documents."
+                });
+            }
+
             updates.documentIds = validIds;
         }
 
-        const updatedChat = await Chat.findByIdAndUpdate(
-            id,
+        const updatedChat = await Chat.findOneAndUpdate({
+            _id: id,
+            userId: req.user.userId
+        },
             { $set: updates },
             { new: true, runValidators: true }
         );
@@ -450,7 +805,7 @@ app.patch("/api/chats/:id", async (req, res) => {
     }
 });
 
-app.delete("/api/chats/:id", async (req, res) => {
+app.delete("/api/chats/:id", authMiddleware, async (req, res) => {
     try {
         const { id } = req.params;
 
@@ -460,7 +815,10 @@ app.delete("/api/chats/:id", async (req, res) => {
             });
         }
 
-        const deletedChat = await Chat.findByIdAndDelete(id);
+        const deletedChat = await Chat.findOneAndDelete({
+            _id: id,
+            userId: req.user.userId
+        });
 
         if (!deletedChat) {
             return res.status(404).json({
@@ -487,10 +845,12 @@ const VALID_MATERIAL_CATEGORIES = new Set([
     "notes"
 ]);
 
-app.get("/api/study-materials", async (req, res) => {
+app.get("/api/study-materials", authMiddleware, async (req, res) => {
     try {
         const { category } = req.query;
-        const filter = {};
+        const filter = {
+            userId: req.user.userId
+        };
 
         if (category && category !== "all") {
             if (!VALID_MATERIAL_CATEGORIES.has(category)) {
@@ -516,7 +876,7 @@ app.get("/api/study-materials", async (req, res) => {
     }
 });
 
-app.post("/api/study-materials", async (req, res) => {
+app.post("/api/study-materials", authMiddleware, async (req, res) => {
     try {
         const {
             title,
@@ -574,6 +934,17 @@ app.post("/api/study-materials", async (req, res) => {
             }
         }
 
+        const documentsAreOwned = await validateOwnedDocuments(
+            validDocumentIds,
+            req.user.userId
+        );
+
+        if (!documentsAreOwned) {
+            return res.status(400).json({
+                message: "Invalid or inaccessible source documents."
+            });
+        }
+
         let validChatId = null;
         if (chatId) {
             if (!mongoose.Types.ObjectId.isValid(chatId)) {
@@ -584,12 +955,26 @@ app.post("/api/study-materials", async (req, res) => {
             validChatId = String(chatId);
         }
 
+        if (validChatId) {
+            const ownedChat = await Chat.findOne({
+                _id: validChatId,
+                userId: req.user.userId
+            }).select("_id");
+
+            if (!ownedChat) {
+                return res.status(400).json({
+                    message: "Invalid or inaccessible chat."
+                });
+            }
+        }
+
         const cleanSourceMessageId =
             typeof sourceMessageId === "string" && sourceMessageId.trim()
                 ? sourceMessageId.trim()
                 : null;
 
         const payload = {
+            userId: req.user.userId,
             title: title.trim(),
             category,
             actionType: actionType.trim(),
@@ -607,8 +992,11 @@ app.post("/api/study-materials", async (req, res) => {
 
         // Prevent duplicate entries when retrying the same message in a conversation
         if (validChatId && cleanSourceMessageId) {
-            const existingOrUpdated = await StudyMaterial.findOneAndUpdate(
-                { chatId: validChatId, sourceMessageId: cleanSourceMessageId },
+            const existingOrUpdated = await StudyMaterial.findOneAndUpdate({
+                userId: req.user.userId,
+                chatId: validChatId,
+                sourceMessageId: cleanSourceMessageId
+            },
                 {
                     $set: payload,
                     $setOnInsert: { createdAt: new Date() }
@@ -637,7 +1025,7 @@ app.post("/api/study-materials", async (req, res) => {
     }
 });
 
-app.delete("/api/study-materials/:id", async (req, res) => {
+app.delete("/api/study-materials/:id", authMiddleware, async (req, res) => {
     try {
         const { id } = req.params;
 
@@ -647,7 +1035,10 @@ app.delete("/api/study-materials/:id", async (req, res) => {
             });
         }
 
-        const deleted = await StudyMaterial.findByIdAndDelete(id);
+        const deleted = await StudyMaterial.findOneAndDelete({
+            _id: id,
+            userId: req.user.userId
+        });
 
         if (!deleted) {
             return res.status(404).json({
@@ -663,6 +1054,264 @@ app.delete("/api/study-materials/:id", async (req, res) => {
         console.error("Delete Study Material Error:", error);
         res.status(500).json({
             message: error.message || "Failed to delete study material."
+        });
+    }
+});
+
+app.get("/api/users/me", authMiddleware, async (req, res) => {
+    try {
+        const user = await User.findById(req.user.userId).select(
+            "username email avatar createdAt"
+        );
+
+        if (!user) {
+            return res.status(404).json({
+                message: "User not found."
+            });
+        }
+
+        res.status(200).json({
+            user: {
+                id: user._id,
+                username: user.username,
+                email: user.email || null,
+                avatar: formatAvatarResponse(user.avatar)
+            }
+        });
+    } catch (error) {
+        console.error("Fetch Current User Error:", error);
+        res.status(500).json({
+            message: "Failed to load user profile."
+        });
+    }
+});
+
+app.get("/api/users/me/avatar", authMiddleware, async (req, res) => {
+    try {
+        const user = await User.findById(req.user.userId).select("avatar");
+        if (!user || !user.avatar || !user.avatar.filename) {
+            return res.status(404).json({
+                message: "Profile picture not found."
+            });
+        }
+
+        const wantsSource = req.query.variant === "source";
+        const targetFilename =
+            wantsSource && user.avatar.sourceFilename
+                ? user.avatar.sourceFilename
+                : user.avatar.filename;
+        const targetMime =
+            wantsSource && user.avatar.sourceFilename
+                ? user.avatar.sourceMimeType || user.avatar.mimeType
+                : user.avatar.mimeType;
+
+        const filePath = resolveAvatarPath(targetFilename);
+        if (!filePath) {
+            return res.status(404).json({
+                message: "Profile picture not found."
+            });
+        }
+
+        if (targetMime) {
+            res.setHeader("Content-Type", targetMime);
+        }
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Cache-Control", "private, no-store");
+
+        res.sendFile(filePath, (err) => {
+            if (err && !res.headersSent) {
+                res.status(404).json({
+                    message: "Profile picture file not found."
+                });
+            }
+        });
+    } catch (error) {
+        console.error("Get Avatar Error:", error);
+        res.status(500).json({
+            message: "Failed to retrieve profile picture."
+        });
+    }
+});
+
+app.put(
+    "/api/users/me/avatar",
+    authMiddleware,
+    (req, res, next) => {
+        avatarUpload.fields([
+            { name: "avatar", maxCount: 1 },
+            { name: "source", maxCount: 1 }
+        ])(req, res, (err) => {
+            if (err) {
+                const status = err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE" ? 400 : 400;
+                return res.status(status).json({
+                    message:
+                        err.code === "LIMIT_FILE_SIZE"
+                            ? "Image exceeds the 10 MB size limit."
+                            : err.message || "Invalid avatar upload."
+                });
+            }
+            next();
+        });
+    },
+    async (req, res) => {
+        const newlyWrittenFiles = [];
+
+        try {
+            const avatarFile = req.files?.avatar?.[0];
+            if (!avatarFile) {
+                return res.status(400).json({
+                    message: "Processed profile image is required."
+                });
+            }
+
+            const avatarCheck = validateImageBuffer(avatarFile.buffer, {
+                maxBytes: MAX_PROCESSED_FILE_BYTES,
+                maxDimension: MAX_PROCESSED_DIMENSION
+            });
+
+            if (!avatarCheck.valid) {
+                return res.status(400).json({
+                    message: avatarCheck.message
+                });
+            }
+
+            const sourceFile = req.files?.source?.[0] || null;
+            let sourceCheck = null;
+            if (sourceFile) {
+                sourceCheck = validateImageBuffer(sourceFile.buffer, {
+                    maxBytes: MAX_SOURCE_FILE_BYTES,
+                    maxDimension: MAX_IMAGE_DIMENSION
+                });
+                if (!sourceCheck.valid) {
+                    return res.status(400).json({
+                        message: sourceCheck.message
+                    });
+                }
+            }
+
+            const rawCornerRadius = Number(req.body?.cornerRadius);
+            const cornerRadius = Number.isFinite(rawCornerRadius)
+                ? Math.min(50, Math.max(0, Math.round(rawCornerRadius)))
+                : 25;
+
+            let parsedEdits = null;
+            if (typeof req.body?.edits === "string" && req.body.edits.trim()) {
+                try {
+                    parsedEdits = sanitizeAvatarEdits(
+                        JSON.parse(req.body.edits),
+                        cornerRadius
+                    );
+                } catch {
+                    return res.status(400).json({
+                        message: "Invalid image editing parameters."
+                    });
+                }
+            }
+
+            const user = await User.findById(req.user.userId).select("avatar");
+            if (!user) {
+                return res.status(404).json({
+                    message: "User not found."
+                });
+            }
+
+            await fs.mkdir(AVATARS_DIR, { recursive: true });
+
+            const newAvatarFilename = generateAvatarFilename(
+                req.user.userId,
+                "avatar",
+                avatarCheck.ext
+            );
+            const newAvatarPath = resolveAvatarPath(newAvatarFilename);
+            await fs.writeFile(newAvatarPath, avatarFile.buffer);
+            newlyWrittenFiles.push(newAvatarFilename);
+
+            let newSourceFilename = user.avatar?.sourceFilename || null;
+            let newSourceMimeType = user.avatar?.sourceMimeType || null;
+            let previousSourceToRemove = null;
+
+            if (sourceFile && sourceCheck) {
+                newSourceFilename = generateAvatarFilename(
+                    req.user.userId,
+                    "source",
+                    sourceCheck.ext
+                );
+                const newSourcePath = resolveAvatarPath(newSourceFilename);
+                await fs.writeFile(newSourcePath, sourceFile.buffer);
+                newlyWrittenFiles.push(newSourceFilename);
+
+                if (user.avatar?.sourceFilename) {
+                    previousSourceToRemove = user.avatar.sourceFilename;
+                }
+                newSourceMimeType = sourceCheck.mimeType;
+            }
+
+            const previousAvatarToRemove = user.avatar?.filename || null;
+
+            user.avatar = {
+                filename: newAvatarFilename,
+                mimeType: avatarCheck.mimeType,
+                size: avatarFile.buffer.length,
+                width: avatarCheck.width,
+                height: avatarCheck.height,
+                cornerRadius,
+                sourceFilename: newSourceFilename,
+                sourceMimeType: newSourceMimeType,
+                edits: parsedEdits,
+                updatedAt: new Date()
+            };
+
+            await user.save();
+
+            // Clean up replaced files only after the database update succeeds
+            const toDelete = [previousAvatarToRemove, previousSourceToRemove].filter(Boolean);
+            if (toDelete.length > 0) {
+                await safeDeleteAvatarFiles(toDelete);
+            }
+
+            res.status(200).json({
+                message: "Profile picture updated successfully.",
+                avatar: formatAvatarResponse(user.avatar)
+            });
+        } catch (error) {
+            await safeDeleteAvatarFiles(newlyWrittenFiles);
+            console.error("Update Avatar Error:", error);
+            res.status(500).json({
+                message: "Failed to save profile picture."
+            });
+        }
+    }
+);
+
+app.delete("/api/users/me/avatar", authMiddleware, async (req, res) => {
+    try {
+        const user = await User.findById(req.user.userId).select("avatar");
+        if (!user) {
+            return res.status(404).json({
+                message: "User not found."
+            });
+        }
+
+        const filesToRemove = [
+            user.avatar?.filename,
+            user.avatar?.sourceFilename
+        ].filter(Boolean);
+
+        user.avatar = null;
+        await user.save();
+
+        if (filesToRemove.length > 0) {
+            await safeDeleteAvatarFiles(filesToRemove);
+        }
+
+        res.status(200).json({
+            message: "Profile picture removed.",
+            avatar: formatAvatarResponse(null)
+        });
+    } catch (error) {
+        console.error("Delete Avatar Error:", error);
+        res.status(500).json({
+            message: "Failed to remove profile picture."
         });
     }
 });

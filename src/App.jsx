@@ -9,17 +9,32 @@ import {
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
 import DocumentModal from './components/DocumentModal';
+import AvatarManager from './components/profile/AvatarActions';
+import { getMessageVersionInfo } from './components/chat/MessageActions';
 import HomePage from './pages/HomePage';
 import DocumentsPage from './pages/DocumentsPage';
 import PinnedPage from './pages/PinnedPage';
 import ChatHistoryPage from './pages/ChatHistoryPage';
 import StudyMaterialsPage from './pages/StudyMaterialsPage';
 import SettingsPage from './pages/SettingsPage';
+import AuthLayout from './components/auth/AuthLayout';
+import {
+  ProtectedRoute,
+  PublicOnlyRoute,
+} from './components/auth/ProtectedRoute';
+import Login from './pages/Login';
+import Signup from './pages/Signup';
+import { useAuth } from './context/AuthContext';
+import { apiFetch } from './services/api';
 import {
   DEFAULT_SETTINGS,
   SETTINGS_STORAGE_KEY,
 } from './config/appConfig';
-import { INITIAL_CHATS, INITIAL_DOCUMENTS } from './data/mockData';
+import {
+  INITIAL_CHATS,
+  INITIAL_DOCUMENTS,
+  INITIAL_STUDY_MATERIALS,
+} from './data/mockData';
 import './App.css';
 
 const ROUTE_TITLES = {
@@ -80,7 +95,9 @@ function formatChatRecord(chat) {
       : [],
     updatedAt: formatRelativeTime(activitySource),
     createdAt: chat.createdAt,
-    lastActivityAt: activitySource ? new Date(activitySource).getTime() : Date.now(),
+    lastActivityAt: activitySource
+      ? new Date(activitySource).getTime()
+      : Date.now(),
     messageCount: msgs.length,
     pinned: Boolean(chat.pinned),
     preview: getChatPreview(msgs, chat.title),
@@ -88,25 +105,113 @@ function formatChatRecord(chat) {
   };
 }
 
+function buildMaterialExcerpt(content) {
+  const plain = String(content || '')
+    .replace(/```[\s\S]*?```/g, '')
+    .replace(/[#>*_`~-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!plain) return '';
+  return plain.length > 160 ? `${plain.slice(0, 157)}...` : plain;
+}
+
+function buildMaterialTitle(action, docName) {
+  const label = action?.categoryLabel || action?.label || 'Study Material';
+  if (docName && docName !== 'General Study Workspace') {
+    const cleanDoc = docName.replace(/\.pdf$/i, '');
+    return `${label} — ${cleanDoc}`;
+  }
+  return action?.label || label;
+}
+
+function formatStudyMaterialRecord(material) {
+  return {
+    id: material._id,
+    title: material.title,
+    category: material.category,
+    actionType: material.actionType,
+    content: material.content,
+    excerpt: material.excerpt || buildMaterialExcerpt(material.content),
+    sourceDocumentIds: Array.isArray(material.sourceDocumentIds)
+      ? material.sourceDocumentIds.map((id) => String(id))
+      : [],
+    sourceDocumentName:
+      material.sourceDocumentName || 'General Study Workspace',
+    chatId: material.chatId ? String(material.chatId) : null,
+    sourceMessageId: material.sourceMessageId || null,
+    createdAt: material.createdAt,
+    createdAtLabel: formatRelativeTime(material.createdAt),
+  };
+}
+
 function toPersistableMessages(msgs) {
   return msgs
     .filter((msg) => !msg.isError)
-    .map(({ id, role, content, attachments, timestamp }) => ({
-      id,
-      role,
-      content: content || '',
-      ...(attachments && attachments.length > 0 ? { attachments } : {}),
-      timestamp: timestamp || 'Just now',
-    }));
+    .map(
+      ({
+        id,
+        role,
+        content,
+        attachments,
+        timestamp,
+        versions,
+        activeVersionIndex,
+        documentIds,
+        userMessageId,
+      }) => ({
+        id,
+        role,
+        content: content || '',
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
+        timestamp: timestamp || 'Just now',
+        ...(Array.isArray(versions) && versions.length > 0
+          ? {
+              versions,
+              activeVersionIndex: Number.isInteger(activeVersionIndex)
+                ? activeVersionIndex
+                : versions.length - 1,
+            }
+          : {}),
+        ...(Array.isArray(documentIds)
+          ? { documentIds: documentIds.map((docId) => String(docId)) }
+          : {}),
+        ...(userMessageId ? { userMessageId } : {}),
+      })
+    );
 }
 
-function loadSavedSettings() {
+function getUserSettingsKey(userId) {
+  return userId ? `${SETTINGS_STORAGE_KEY}_${userId}` : SETTINGS_STORAGE_KEY;
+}
+
+function loadSavedSettings(user) {
   try {
-    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) return DEFAULT_SETTINGS;
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    const globalRaw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    const globalParsed = globalRaw ? JSON.parse(globalRaw) : {};
+    const userRaw = user?.id
+      ? localStorage.getItem(getUserSettingsKey(user.id))
+      : null;
+    const userParsed = userRaw ? JSON.parse(userRaw) : {};
+
+    return {
+      ...DEFAULT_SETTINGS,
+      theme: globalParsed.theme ?? DEFAULT_SETTINGS.theme,
+      fontSize: globalParsed.fontSize ?? DEFAULT_SETTINGS.fontSize,
+      reducedMotion:
+        globalParsed.reducedMotion !== undefined
+          ? globalParsed.reducedMotion
+          : DEFAULT_SETTINGS.reducedMotion,
+      compactLists:
+        globalParsed.compactLists ?? DEFAULT_SETTINGS.compactLists,
+      ...userParsed,
+      displayName:
+        userParsed.displayName || user?.username || DEFAULT_SETTINGS.displayName,
+    };
   } catch {
-    return DEFAULT_SETTINGS;
+    return {
+      ...DEFAULT_SETTINGS,
+      displayName: user?.username || DEFAULT_SETTINGS.displayName,
+    };
   }
 }
 
@@ -122,17 +227,23 @@ function getSystemReducedMotion() {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-export default function App() {
+function WorkspaceShell() {
+  const { user, logout } = useAuth();
+
   const [documents, setDocuments] = useState(INITIAL_DOCUMENTS);
+  const [documentsLoaded, setDocumentsLoaded] = useState(false);
   const [chats, setChats] = useState(INITIAL_CHATS);
+  const [studyMaterials, setStudyMaterials] = useState(INITIAL_STUDY_MATERIALS);
+  const [isMaterialsLoading, setIsMaterialsLoading] = useState(true);
+  const [materialsLoadError, setMaterialsLoadError] = useState('');
 
   const [messages, setMessages] = useState([]);
   const [activeChatId, setActiveChatId] = useState(null);
   const [selectedDocumentIds, setSelectedDocumentIds] = useState([]);
   const [isAsking, setIsAsking] = useState(false);
+  const [regeneratingMessageId, setRegeneratingMessageId] = useState(null);
   const [loadingStage, setLoadingStage] = useState(null);
   const [askingStartedAt, setAskingStartedAt] = useState(null);
-  const [isQuickUploading, setIsQuickUploading] = useState(false);
   const [systemStatus, setSystemStatus] = useState({
     checking: true,
     backend: false,
@@ -141,8 +252,14 @@ export default function App() {
     model: null,
   });
   const activeRequestIdRef = useRef(0);
+  const regenRequestIdRef = useRef(0);
+  const regenAbortRef = useRef(null);
   const activeChatIdRef = useRef(null);
+  const messagesRef = useRef(messages);
+  const chatsRef = useRef(chats);
   activeChatIdRef.current = activeChatId;
+  messagesRef.current = messages;
+  chatsRef.current = chats;
 
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 860 : false
@@ -150,13 +267,31 @@ export default function App() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth > 860 : true
   );
-  const [settings, setSettings] = useState(loadSavedSettings);
+  const [settings, setSettings] = useState(() => loadSavedSettings(user));
   const [systemTheme, setSystemTheme] = useState(getSystemTheme);
   const [systemReducedMotion, setSystemReducedMotion] = useState(
     getSystemReducedMotion
   );
   const [draftPrompt, setDraftPrompt] = useState('');
   const [activeDoc, setActiveDoc] = useState(null);
+  const [avatarManagerState, setAvatarManagerState] = useState({
+    open: false,
+    anchorRect: null,
+  });
+
+  const handleOpenAvatarManager = useCallback((anchorRect = null) => {
+    setAvatarManagerState({
+      open: true,
+      anchorRect: anchorRect || null,
+    });
+  }, []);
+
+  const handleCloseAvatarManager = useCallback(() => {
+    setAvatarManagerState({
+      open: false,
+      anchorRect: null,
+    });
+  }, []);
 
   const location = useLocation();
   const navigate = useNavigate();
@@ -211,35 +346,48 @@ export default function App() {
     );
   }, [resolvedTheme, settings.fontSize, resolvedReducedMotion]);
 
-  // Persist settings to localStorage
+  // Persist user-scoped settings + global appearance preferences safely
   useEffect(() => {
     try {
-      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+      const appearanceSettings = {
+        theme: settings.theme,
+        fontSize: settings.fontSize,
+        reducedMotion: settings.reducedMotion,
+        compactLists: settings.compactLists,
+      };
+      localStorage.setItem(
+        SETTINGS_STORAGE_KEY,
+        JSON.stringify(appearanceSettings)
+      );
+      if (user?.id) {
+        localStorage.setItem(
+          getUserSettingsKey(user.id),
+          JSON.stringify(settings)
+        );
+      }
     } catch {
       // Ignore storage quota or privacy-mode write errors
     }
-  }, [settings]);
+  }, [settings, user?.id]);
 
-  // Fetch documents from backend
+  // Fetch authenticated user's documents
   useEffect(() => {
+    const controller = new AbortController();
+
     const fetchDocuments = async () => {
       try {
-        const response = await fetch('http://localhost:5000/api/documents');
+        const data = await apiFetch('/api/documents', {
+          signal: controller.signal,
+        });
 
-        if (!response.ok) {
-          throw new Error('Failed to fetch documents');
-        }
-
-        const data = await response.json();
-
-        const formattedDocuments = data.documents.map((doc) => ({
+        const formattedDocuments = (data.documents || []).map((doc) => ({
           id: doc._id,
           name: doc.originalName,
           fileType: 'PDF',
           subject: 'Uploaded',
           pages: 1,
           size: formatFileSize(doc.fileSize),
-          lastAccessed: 'Just now',
+          lastAccessed: formatRelativeTime(doc.uploadedAt),
           pinned: false,
           summary: doc.extractedText
             ? doc.extractedText.slice(0, 150)
@@ -247,44 +395,70 @@ export default function App() {
         }));
 
         setDocuments(formattedDocuments);
-
+        setDocumentsLoaded(true);
       } catch (error) {
+        if (error?.name === 'AbortError') return;
         console.error('Error fetching documents:', error);
       }
     };
 
     fetchDocuments();
-  }, []);
+    return () => controller.abort();
+  }, [user?.id]);
 
-  // Fetch persistent conversations from backend
+  // Fetch authenticated user's conversations
   useEffect(() => {
+    const controller = new AbortController();
+
     const fetchChats = async () => {
       try {
-        const response = await fetch('http://localhost:5000/api/chats');
-        if (!response.ok) {
-          throw new Error('Failed to fetch conversations');
-        }
-
-        const data = await response.json();
+        const data = await apiFetch('/api/chats', {
+          signal: controller.signal,
+        });
         const formattedChats = (data.chats || []).map(formatChatRecord);
         setChats(formattedChats);
       } catch (error) {
+        if (error?.name === 'AbortError') return;
         console.error('Error fetching chats:', error);
       }
     };
 
     fetchChats();
+    return () => controller.abort();
+  }, [user?.id]);
+
+  const fetchStudyMaterials = useCallback(async (signal) => {
+    setIsMaterialsLoading(true);
+    setMaterialsLoadError('');
+    try {
+      const data = await apiFetch('/api/study-materials', { signal });
+      const formatted = (data.materials || []).map(formatStudyMaterialRecord);
+      setStudyMaterials(formatted);
+    } catch (error) {
+      if (error?.name === 'AbortError') return;
+      console.error('Error fetching study materials:', error);
+      setMaterialsLoadError(
+        error.message || 'Unable to load saved study materials.'
+      );
+    } finally {
+      if (!signal?.aborted) {
+        setIsMaterialsLoading(false);
+      }
+    }
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchStudyMaterials(controller.signal);
+    return () => controller.abort();
+  }, [fetchStudyMaterials, user?.id]);
 
   const fetchSystemHealth = useCallback(async () => {
     try {
-      const response = await fetch('http://localhost:5000/api/health', {
+      const data = await apiFetch('/api/health', {
+        skipAuth: true,
         signal: AbortSignal.timeout(3500),
       });
-      if (!response.ok) {
-        throw new Error('Health check failed');
-      }
-      const data = await response.json();
       setSystemStatus({
         checking: false,
         backend: Boolean(data.backend ?? true),
@@ -330,6 +504,27 @@ export default function App() {
     setSettings((prev) => ({ ...prev, ...patch }));
   };
 
+  useEffect(() => {
+    return () => {
+      regenAbortRef.current?.abort();
+    };
+  }, []);
+
+  const cancelRegeneration = useCallback(() => {
+    regenRequestIdRef.current += 1;
+    regenAbortRef.current?.abort();
+    regenAbortRef.current = null;
+    setRegeneratingMessageId(null);
+  }, []);
+
+  const handleSignOut = () => {
+    activeRequestIdRef.current += 1;
+    cancelRegeneration();
+    setActiveDoc(null);
+    logout();
+    navigate('/login', { replace: true });
+  };
+
   const pinnedCount =
     documents.filter((d) => d.pinned).length +
     chats.filter((c) => c.pinned).length;
@@ -359,15 +554,10 @@ export default function App() {
     if (String(chatId).startsWith('temp-chat-')) return;
 
     try {
-      const response = await fetch(`http://localhost:5000/api/chats/${chatId}`, {
+      await apiFetch(`/api/chats/${chatId}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pinned: nextPinned }),
+        body: { pinned: nextPinned },
       });
-
-      if (!response.ok) {
-        throw new Error('Failed to update pinned state.');
-      }
     } catch (error) {
       console.error('Pin chat error:', error);
       setChats((prev) =>
@@ -379,23 +569,21 @@ export default function App() {
   };
 
   const handleDeleteChat = async (chatId) => {
-    const response = await fetch(`http://localhost:5000/api/chats/${chatId}`, {
+    await apiFetch(`/api/chats/${chatId}`, {
       method: 'DELETE',
     });
-
-    const data = await response.json().catch(() => ({}));
-
-    if (!response.ok) {
-      throw new Error(data.message || 'Failed to delete conversation.');
-    }
 
     setChats((prev) => prev.filter((chat) => chat.id !== chatId));
 
     if (activeChatIdRef.current === chatId) {
       activeRequestIdRef.current += 1;
+      cancelRegeneration();
       setIsAsking(false);
+      setLoadingStage(null);
+      setAskingStartedAt(null);
       setMessages([]);
       setActiveChatId(null);
+      setSelectedDocumentIds([]);
       navigate('/');
     }
   };
@@ -404,7 +592,6 @@ export default function App() {
     const updatedDoc = {
       ...doc,
       lastAccessed: 'Just now',
-      pdfUrl: `http://localhost:5000/api/documents/${doc.id}/file`,
     };
 
     setDocuments((prev) => [
@@ -416,22 +603,21 @@ export default function App() {
   };
 
   const handleDeleteDocument = async (docId) => {
-    const response = await fetch(
-      `http://localhost:5000/api/documents/${docId}`,
-      {
-        method: 'DELETE',
-      }
-    );
-
-    const data = await response.json().catch(() => ({}));
-
-    if (!response.ok) {
-      throw new Error(data.message || 'Failed to delete document.');
-    }
+    await apiFetch(`/api/documents/${docId}`, {
+      method: 'DELETE',
+    });
 
     setDocuments((prev) => prev.filter((doc) => doc.id !== docId));
     setSelectedDocumentIds((prev) => prev.filter((id) => id !== docId));
     setActiveDoc((prev) => (prev && prev.id === docId ? null : prev));
+  };
+
+  const handleDeleteStudyMaterial = async (materialId) => {
+    await apiFetch(`/api/study-materials/${materialId}`, {
+      method: 'DELETE',
+    });
+
+    setStudyMaterials((prev) => prev.filter((m) => m.id !== materialId));
   };
 
   const handleUploadDocuments = async (
@@ -449,19 +635,10 @@ export default function App() {
         const formData = new FormData();
         formData.append('file', file);
 
-        const response = await fetch(
-          'http://localhost:5000/api/documents/upload',
-          {
-            method: 'POST',
-            body: formData,
-          }
-        );
-
-        const data = await response.json();
-
-        if (!response.ok) {
-          throw new Error(data.message || 'PDF upload failed');
-        }
+        const data = await apiFetch('/api/documents/upload', {
+          method: 'POST',
+          body: formData,
+        });
 
         const doc = data.document;
 
@@ -512,22 +689,18 @@ export default function App() {
     messages: msgs,
     documentIds = [],
   }) => {
-    const response = await fetch('http://localhost:5000/api/chats', {
+    const data = await apiFetch('/api/chats', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
+      body: {
         title,
         documentName,
         messages: toPersistableMessages(msgs),
         documentIds,
-      }),
+      },
     });
 
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data.chat) {
-      throw new Error(data.message || 'Failed to save conversation.');
+    if (!data.chat) {
+      throw new Error('Failed to save conversation.');
     }
 
     return formatChatRecord(data.chat);
@@ -537,52 +710,97 @@ export default function App() {
     chatId,
     { messages: msgs, documentName, documentIds }
   ) => {
-    const response = await fetch(`http://localhost:5000/api/chats/${chatId}`, {
+    const data = await apiFetch(`/api/chats/${chatId}`, {
       method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
+      body: {
         ...(msgs !== undefined
           ? { messages: toPersistableMessages(msgs) }
           : {}),
         ...(documentName ? { documentName } : {}),
         ...(documentIds !== undefined ? { documentIds } : {}),
-      }),
+      },
     });
 
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data.chat) {
-      throw new Error(data.message || 'Failed to update conversation.');
+    if (!data.chat) {
+      throw new Error('Failed to update conversation.');
     }
 
     return formatChatRecord(data.chat);
   };
 
+  const saveStudyMaterialIfNeeded = async ({
+    studyAction,
+    content,
+    documentIds,
+    documentName,
+    chatId,
+    sourceMessageId,
+  }) => {
+    if (!studyAction || !content?.trim()) return;
 
-  const requestRagAnswer = async (question, historyForRequest, documentIds = []) => {
-    const response = await fetch('http://localhost:5000/api/ai/ask', {
+    try {
+      const data = await apiFetch('/api/study-materials', {
+        method: 'POST',
+        body: {
+          title: buildMaterialTitle(studyAction, documentName),
+          category: studyAction.category,
+          actionType: studyAction.id,
+          content,
+          excerpt: buildMaterialExcerpt(content),
+          sourceDocumentIds: documentIds,
+          sourceDocumentName: documentName || 'General Study Workspace',
+          chatId,
+          sourceMessageId,
+        },
+      });
+
+      if (data.material) {
+        const formatted = formatStudyMaterialRecord(data.material);
+        setStudyMaterials((prev) => [
+          formatted,
+          ...prev.filter((item) => item.id !== formatted.id),
+        ]);
+      }
+    } catch (error) {
+      console.error('Failed to save study material:', error);
+    }
+  };
+
+  const requestRagAnswer = async (
+    question,
+    historyForRequest,
+    documentIds = [],
+    signal
+  ) => {
+    const data = await apiFetch('/api/ai/ask', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
+      body: {
         question,
         history: historyForRequest,
         documentIds,
-      }),
+      },
+      ...(signal ? { signal } : {}),
     });
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      throw new Error(data.message || 'AI request failed.');
-    }
 
     return data.answer;
   };
 
-const handleSubmitStudyPrompt = async ({ text, attachments }) => {
+  const resolveDocumentLabel = (docIds, fallbackName) => {
+    if (fallbackName && fallbackName !== 'General Study Workspace') {
+      return fallbackName;
+    }
+    if (docIds.length > 0) {
+      const matched = documents.find((d) => d.id === docIds[0]);
+      if (matched) return matched.name;
+    }
+    return 'General Study Workspace';
+  };
+
+  const handleSubmitStudyPrompt = async ({
+    text,
+    attachments,
+    studyAction = null,
+  }) => {
     const trimmedText = (text || '').trim();
     if (!trimmedText && attachments.length === 0) return;
 
@@ -592,18 +810,28 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
       kind: item.kind,
     }));
 
+    const requestId = ++activeRequestIdRef.current;
+    const existingChatId = activeChatId;
+    const existingChat = chats.find((c) => c.id === existingChatId);
+
     const historyForRequest = messages
-      .filter((msg) => !msg.isError && msg.content.trim().length > 0)
+      .filter((msg) => !msg.isError)
       .map((msg) => ({
         role: msg.role,
-        content: msg.content,
-      }));
+        content: getMessageVersionInfo(msg).displayedContent,
+      }))
+      .filter((msg) => msg.content.trim().length > 0);
+
+    const existingDocumentIds = existingChat
+      ? existingChat.documentIds || []
+      : selectedDocumentIds;
 
     const userMessage = {
       id: `msg-user-${Date.now()}`,
       role: 'user',
       content: trimmedText,
       attachments: attachmentMeta,
+      documentIds: existingDocumentIds,
       timestamp: 'Just now',
     };
 
@@ -615,22 +843,13 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
         ? `Uploaded ${attachmentMeta.map((f) => f.name).join(', ')}`
         : 'Study conversation');
 
-    const docLabel =
-      attachmentMeta.length > 0
-        ? attachmentMeta[0].name
-        : 'General Study Workspace';
-
-    const requestId = ++activeRequestIdRef.current;
-    const existingChatId = activeChatId;
-    const existingChat = chats.find((c) => c.id === existingChatId);
-
     const tempChatId = existingChatId || `temp-chat-${Date.now()}`;
     let persistedChatId = existingChatId;
 
-    // Preserve documents already associated with this conversation or pre-selected on Home
-    const existingDocumentIds = existingChat
-      ? existingChat.documentIds || []
-      : selectedDocumentIds;
+    const docLabel =
+      attachmentMeta.length > 0
+        ? attachmentMeta[0].name
+        : resolveDocumentLabel(existingDocumentIds, existingChat?.documentName);
 
     setMessages(messagesWithUser);
     setIsAsking(true);
@@ -645,7 +864,7 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
           id: tempChatId,
           title: fallbackTitle,
           documentName: docLabel,
-          documentIds: [],
+          documentIds: existingDocumentIds,
           updatedAt: 'Just now',
           lastActivityAt: Date.now(),
           messageCount: messagesWithUser.length,
@@ -672,7 +891,6 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
     }
 
     try {
-      // Create a new chat or save the latest user message
       if (!existingChatId) {
         const savedChat = await createChatInBackend({
           title: fallbackTitle,
@@ -700,7 +918,6 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
         );
       }
 
-      // Upload newly attached PDFs
       let uploadedDocuments = [];
 
       if (attachments.length > 0) {
@@ -713,7 +930,6 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
         );
       }
 
-      // Combine previously saved IDs with newly uploaded PDF IDs
       const documentIds = [
         ...new Set([
           ...existingDocumentIds,
@@ -725,24 +941,39 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
         setSelectedDocumentIds(documentIds);
       }
 
-      // Persist the complete document list for this conversation
+      const resolvedDocName =
+        uploadedDocuments[0]?.name ||
+        resolveDocumentLabel(documentIds, existingChat?.documentName);
+
+      const userMessageScoped = {
+        ...userMessage,
+        documentIds,
+      };
+      const messagesWithScopedUser = [...messages, userMessageScoped];
+
       const chatWithDocuments = await updateChatInBackend(persistedChatId, {
         documentIds,
+        documentName: resolvedDocName,
+        ...(uploadedDocuments.length > 0
+          ? { messages: messagesWithScopedUser }
+          : {}),
       });
 
       setChats((prev) =>
-        prev.map((c) =>
-          c.id === persistedChatId ? chatWithDocuments : c
-        )
+        prev.map((c) => (c.id === persistedChatId ? chatWithDocuments : c))
       );
 
-      if (!trimmedText) return;
+      if (!trimmedText) {
+        if (requestId === activeRequestIdRef.current) {
+          setMessages(messagesWithScopedUser);
+        }
+        return;
+      }
 
       if (requestId === activeRequestIdRef.current) {
         setLoadingStage('requesting');
       }
 
-      // Ask using all PDFs associated with this conversation
       const answer = await requestRagAnswer(
         trimmedText,
         historyForRequest,
@@ -753,10 +984,14 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
         id: `msg-assistant-${Date.now()}`,
         role: 'assistant',
         content: answer,
+        versions: [answer],
+        activeVersionIndex: 0,
+        documentIds,
+        userMessageId: userMessage.id,
         timestamp: 'Just now',
       };
 
-      const completedMessages = [...messagesWithUser, assistantMessage];
+      const completedMessages = [...messagesWithScopedUser, assistantMessage];
 
       const updatedChat = await updateChatInBackend(persistedChatId, {
         messages: completedMessages,
@@ -765,6 +1000,17 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
       setChats((prev) =>
         prev.map((c) => (c.id === persistedChatId ? updatedChat : c))
       );
+
+      if (studyAction) {
+        await saveStudyMaterialIfNeeded({
+          studyAction,
+          content: answer,
+          documentIds,
+          documentName: resolvedDocName,
+          chatId: persistedChatId,
+          sourceMessageId: userMessage.id,
+        });
+      }
 
       if (requestId === activeRequestIdRef.current) {
         setMessages(completedMessages);
@@ -788,6 +1034,8 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
         isError: true,
         retryQuestion: trimmedText || null,
         retryHistory: historyForRequest,
+        studyAction,
+        retrySourceMessageId: userMessage.id,
         timestamp: 'Just now',
       };
 
@@ -803,9 +1051,15 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
         setAskingStartedAt(null);
       }
     }
-};
+  };
 
-  const handleRetryPrompt = async (errorMsgId, question, historyForRequest) => {
+  const handleRetryPrompt = async (
+    errorMsgId,
+    question,
+    historyForRequest,
+    studyAction = null,
+    sourceMessageId = null
+  ) => {
     if (!question || isAsking) return;
 
     const baseMessages = messages.filter((msg) => msg.id !== errorMsgId);
@@ -813,6 +1067,10 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
     let targetChatId = activeChatId;
     const currentChat = chats.find((c) => c.id === targetChatId);
     const retryDocumentIds = currentChat?.documentIds || selectedDocumentIds;
+    const retryDocName = resolveDocumentLabel(
+      retryDocumentIds,
+      currentChat?.documentName
+    );
 
     setMessages(baseMessages);
     setIsAsking(true);
@@ -823,7 +1081,7 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
       if (!targetChatId || String(targetChatId).startsWith('temp-chat-')) {
         const savedChat = await createChatInBackend({
           title: question,
-          documentName: 'General Study Workspace',
+          documentName: retryDocName,
           messages: baseMessages,
           documentIds: retryDocumentIds,
         });
@@ -843,6 +1101,10 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
         id: `msg-assistant-${Date.now()}`,
         role: 'assistant',
         content: answer,
+        versions: [answer],
+        activeVersionIndex: 0,
+        documentIds: retryDocumentIds,
+        ...(sourceMessageId ? { userMessageId: sourceMessageId } : {}),
         timestamp: 'Just now',
       };
       const completedMessages = [...baseMessages, assistantMessage];
@@ -853,6 +1115,17 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
       setChats((prev) =>
         prev.map((c) => (c.id === targetChatId ? updatedChat : c))
       );
+
+      if (studyAction) {
+        await saveStudyMaterialIfNeeded({
+          studyAction,
+          content: answer,
+          documentIds: retryDocumentIds,
+          documentName: retryDocName,
+          chatId: targetChatId,
+          sourceMessageId,
+        });
+      }
 
       if (requestId === activeRequestIdRef.current) {
         setMessages(completedMessages);
@@ -867,6 +1140,8 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
         isError: true,
         retryQuestion: question,
         retryHistory: historyForRequest || [],
+        studyAction,
+        retrySourceMessageId: sourceMessageId,
         timestamp: 'Just now',
       };
       const messagesWithError = [...baseMessages, errorMessage];
@@ -882,11 +1157,267 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
     }
   };
 
+  const setAssistantRegenerationError = (assistantMsgId, messageText) => {
+    setMessages((prev) =>
+      prev.map((msg) =>
+        msg.id === assistantMsgId
+          ? { ...msg, regenerationError: messageText }
+          : msg
+      )
+    );
+  };
+
+  const handleRegenerateMessage = async (assistantMsgId) => {
+    if (isAsking || regeneratingMessageId) return;
+
+    const currentMessages = messagesRef.current;
+    const assistantIndex = currentMessages.findIndex(
+      (msg) =>
+        msg.id === assistantMsgId &&
+        msg.role === 'assistant' &&
+        !msg.isError
+    );
+    if (assistantIndex < 0) return;
+
+    const targetAssistantMsg = currentMessages[assistantIndex];
+    const targetChatId = activeChatIdRef.current;
+    const currentChat = chatsRef.current.find((c) => c.id === targetChatId);
+
+    // 1. Locate the corresponding user question
+    let userIndex = -1;
+    if (targetAssistantMsg.userMessageId) {
+      userIndex = currentMessages.findIndex(
+        (msg) =>
+          msg.id === targetAssistantMsg.userMessageId && msg.role === 'user'
+      );
+    }
+    if (userIndex < 0) {
+      for (let i = assistantIndex - 1; i >= 0; i -= 1) {
+        if (currentMessages[i].role === 'user') {
+          userIndex = i;
+          break;
+        }
+      }
+    }
+
+    if (userIndex < 0 || userIndex >= assistantIndex) {
+      setAssistantRegenerationError(
+        assistantMsgId,
+        'Unable to locate the original question for this response.'
+      );
+      return;
+    }
+
+    const originalUserMsg = currentMessages[userIndex];
+    const questionText = (originalUserMsg.content || '').trim();
+    if (!questionText) {
+      setAssistantRegenerationError(
+        assistantMsgId,
+        'Original question text could not be recovered for regeneration.'
+      );
+      return;
+    }
+
+    // 2. Recover exact document scope safely without guessing on ambiguous legacy chats
+    let resolvedDocIds = null;
+    if (Array.isArray(targetAssistantMsg.documentIds)) {
+      resolvedDocIds = targetAssistantMsg.documentIds.map((id) => String(id));
+    } else if (Array.isArray(originalUserMsg.documentIds)) {
+      resolvedDocIds = originalUserMsg.documentIds.map((id) => String(id));
+    } else {
+      const chatDocIds = Array.isArray(currentChat?.documentIds)
+        ? currentChat.documentIds.map((id) => String(id))
+        : [];
+      const userAttachments = originalUserMsg.attachments || [];
+      const totalUserTurns = currentMessages.filter(
+        (msg) => msg.role === 'user'
+      ).length;
+
+      if (chatDocIds.length === 0 && userAttachments.length === 0) {
+        resolvedDocIds = [];
+      } else if (chatDocIds.length === 1 && totalUserTurns <= 1) {
+        resolvedDocIds = [chatDocIds[0]];
+      } else {
+        setAssistantRegenerationError(
+          assistantMsgId,
+          'Original document scope was not recorded for this earlier message, so Retry cannot safely determine which documents to query.'
+        );
+        return;
+      }
+    }
+
+    // 3. Check whether any originally scoped documents were deleted
+    if (documentsLoaded && resolvedDocIds.length > 0) {
+      const missingDoc = resolvedDocIds.some(
+        (docId) => !documents.some((doc) => doc.id === docId)
+      );
+      if (missingDoc) {
+        setAssistantRegenerationError(
+          assistantMsgId,
+          'The document originally used for this answer has been deleted or is unavailable.'
+        );
+        return;
+      }
+    }
+
+    // 4. Build history strictly BEFORE the original user question using selected versions
+    const priorHistory = currentMessages
+      .slice(0, userIndex)
+      .filter((msg) => !msg.isError)
+      .map((msg) => ({
+        role: msg.role,
+        content: getMessageVersionInfo(msg).displayedContent,
+      }))
+      .filter((msg) => msg.content.trim().length > 0);
+
+    const requestEpoch = ++regenRequestIdRef.current;
+    regenAbortRef.current?.abort();
+    const controller = new AbortController();
+    regenAbortRef.current = controller;
+
+    setRegeneratingMessageId(assistantMsgId);
+    setAssistantRegenerationError(assistantMsgId, '');
+
+    try {
+      const freshAnswer = await requestRagAnswer(
+        questionText,
+        priorHistory,
+        resolvedDocIds,
+        controller.signal
+      );
+
+      if (
+        controller.signal.aborted ||
+        requestEpoch !== regenRequestIdRef.current ||
+        activeChatIdRef.current !== targetChatId
+      ) {
+        return;
+      }
+
+      const latestMessages =
+        targetChatId && chatsRef.current.find((c) => c.id === targetChatId)?.messages
+          ? chatsRef.current.find((c) => c.id === targetChatId).messages
+          : messagesRef.current;
+
+      const updatedMessages = latestMessages.map((msg) => {
+        if (msg.id !== assistantMsgId) return msg;
+        const { versions: existingVersions } = getMessageVersionInfo(msg);
+        const baseVersions =
+          Array.isArray(existingVersions) && existingVersions.length > 0
+            ? existingVersions
+            : [msg.content || ''];
+        const nextVersions = [...baseVersions, freshAnswer];
+        const nextIndex = nextVersions.length - 1;
+
+        return {
+          ...msg,
+          content: freshAnswer,
+          versions: nextVersions,
+          activeVersionIndex: nextIndex,
+          documentIds: resolvedDocIds,
+          userMessageId: originalUserMsg.id,
+          regenerationError: '',
+        };
+      });
+
+      if (targetChatId && !String(targetChatId).startsWith('temp-chat-')) {
+        const persistedChat = await updateChatInBackend(targetChatId, {
+          messages: updatedMessages,
+        });
+
+        if (
+          controller.signal.aborted ||
+          requestEpoch !== regenRequestIdRef.current ||
+          activeChatIdRef.current !== targetChatId
+        ) {
+          return;
+        }
+
+        setChats((prev) =>
+          prev.map((c) => (c.id === targetChatId ? persistedChat : c))
+        );
+        setMessages(persistedChat.messages);
+      } else {
+        setMessages(updatedMessages);
+      }
+    } catch (error) {
+      if (
+        error?.name === 'AbortError' ||
+        requestEpoch !== regenRequestIdRef.current ||
+        activeChatIdRef.current !== targetChatId
+      ) {
+        return;
+      }
+
+      console.error('Message regeneration error:', error);
+      setAssistantRegenerationError(
+        assistantMsgId,
+        error.message || 'Failed to regenerate response. Please try again.'
+      );
+    } finally {
+      if (requestEpoch === regenRequestIdRef.current) {
+        regenAbortRef.current = null;
+        setRegeneratingMessageId(null);
+      }
+    }
+  };
+
+  const handleSwitchMessageVersion = async (assistantMsgId, nextVersionIndex) => {
+    if (isAsking || regeneratingMessageId) return;
+
+    const targetChatId = activeChatIdRef.current;
+    const currentMessages = messagesRef.current;
+    const targetMsg = currentMessages.find(
+      (msg) => msg.id === assistantMsgId && msg.role === 'assistant'
+    );
+    if (!targetMsg || !Array.isArray(targetMsg.versions)) return;
+    if (nextVersionIndex < 0 || nextVersionIndex >= targetMsg.versions.length) {
+      return;
+    }
+
+    const selectedContent = targetMsg.versions[nextVersionIndex];
+    const updatedMessages = currentMessages.map((msg) =>
+      msg.id === assistantMsgId
+        ? {
+            ...msg,
+            content: selectedContent,
+            activeVersionIndex: nextVersionIndex,
+            regenerationError: '',
+          }
+        : msg
+    );
+
+    setMessages(updatedMessages);
+    if (targetChatId) {
+      setChats((prev) =>
+        prev.map((c) =>
+          c.id === targetChatId
+            ? { ...c, messages: updatedMessages, preview: selectedContent }
+            : c
+        )
+      );
+    }
+
+    if (targetChatId && !String(targetChatId).startsWith('temp-chat-')) {
+      try {
+        const persistedChat = await updateChatInBackend(targetChatId, {
+          messages: updatedMessages,
+        });
+        setChats((prev) =>
+          prev.map((c) => (c.id === targetChatId ? persistedChat : c))
+        );
+      } catch (error) {
+        console.error('Failed to persist selected version:', error);
+      }
+    }
+  };
+
   const handleSelectChat = (chatId) => {
     const targetChat = chats.find((c) => c.id === chatId);
     if (!targetChat) return;
 
     activeRequestIdRef.current += 1;
+    cancelRegeneration();
     setIsAsking(false);
     setLoadingStage(null);
     setAskingStartedAt(null);
@@ -900,6 +1431,7 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
 
   const handleNewChat = () => {
     activeRequestIdRef.current += 1;
+    cancelRegeneration();
     setIsAsking(false);
     setLoadingStage(null);
     setAskingStartedAt(null);
@@ -908,26 +1440,21 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
     setSelectedDocumentIds([]);
   };
 
-  const handleQuickUploadToHome = async (files) => {
-    if (!files || files.length === 0 || isQuickUploading) return;
-    setIsQuickUploading(true);
-    try {
-      const uploaded = await handleUploadDocuments(files, {
-        skipPostUploadAction: true,
-        throwOnError: false,
-      });
-      if (uploaded.length > 0) {
-        setSelectedDocumentIds((prev) => [
-          ...new Set([...prev, ...uploaded.map((d) => d.id)]),
-        ]);
-      }
-    } finally {
-      setIsQuickUploading(false);
-    }
+  const handleSelectExistingDocument = (docId) => {
+    setSelectedDocumentIds((prev) =>
+      prev.includes(docId)
+        ? prev.filter((id) => id !== docId)
+        : [...prev, docId]
+    );
+  };
+
+  const handleRemoveSelectedDocument = (docId) => {
+    setSelectedDocumentIds((prev) => prev.filter((id) => id !== docId));
   };
 
   const handleStudyWithDoc = (doc) => {
     activeRequestIdRef.current += 1;
+    cancelRegeneration();
     setIsAsking(false);
     setLoadingStage(null);
     setAskingStartedAt(null);
@@ -942,8 +1469,9 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
 
   return (
     <div
-      className={`app-shell ${settings.compactLists ? 'app-shell--compact' : ''
-        }`}
+      className={`app-shell ${
+        settings.compactLists ? 'app-shell--compact' : ''
+      }`}
     >
       <Sidebar
         isOpen={isSidebarOpen}
@@ -962,9 +1490,10 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
           isSidebarOpen={isSidebarOpen}
           onOpenSidebar={() => setIsSidebarOpen(true)}
           pageTitle={pageTitle}
-          displayName={settings.displayName}
           systemStatus={systemStatus}
           onRefreshStatus={fetchSystemHealth}
+          onSignOut={handleSignOut}
+          onOpenAvatarManager={handleOpenAvatarManager}
         />
 
         <main className="app-content">
@@ -975,15 +1504,18 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
                 <HomePage
                   documents={documents}
                   selectedDocumentIds={selectedDocumentIds}
-                  onSelectDocumentIds={setSelectedDocumentIds}
-                  onQuickUpload={handleQuickUploadToHome}
-                  isQuickUploading={isQuickUploading}
+                  onSelectExistingDocument={handleSelectExistingDocument}
+                  onRemoveSelectedDocument={handleRemoveSelectedDocument}
                   messages={messages}
                   draftPrompt={draftPrompt}
                   onDraftPromptChange={setDraftPrompt}
                   onSubmitStudyPrompt={handleSubmitStudyPrompt}
                   onRetryPrompt={handleRetryPrompt}
+                  onRegenerateMessage={handleRegenerateMessage}
+                  onSwitchMessageVersion={handleSwitchMessageVersion}
+                  activeChatId={activeChatId}
                   isAsking={isAsking}
+                  regeneratingMessageId={regeneratingMessageId}
                   loadingStage={loadingStage}
                   askingStartedAt={askingStartedAt}
                   reducedMotion={resolvedReducedMotion}
@@ -1024,7 +1556,20 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
                 />
               }
             />
-            <Route path="/materials" element={<StudyMaterialsPage />} />
+            <Route
+              path="/materials"
+              element={
+                <StudyMaterialsPage
+                  materials={studyMaterials}
+                  chats={chats}
+                  isLoading={isMaterialsLoading}
+                  loadError={materialsLoadError}
+                  onRefresh={() => fetchStudyMaterials()}
+                  onDeleteMaterial={handleDeleteStudyMaterial}
+                  onOpenChat={handleSelectChat}
+                />
+              }
+            />
             <Route
               path="/settings"
               element={
@@ -1042,8 +1587,10 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
                   }}
                   onClearDocuments={() => {
                     setDocuments([]);
+                    setSelectedDocumentIds([]);
                     setActiveDoc(null);
                   }}
+                  onOpenAvatarManager={handleOpenAvatarManager}
                 />
               }
             />
@@ -1058,6 +1605,39 @@ const handleSubmitStudyPrompt = async ({ text, attachments }) => {
         onTogglePin={handleToggleDocPin}
         onStudyWithDoc={handleStudyWithDoc}
       />
+
+      <AvatarManager
+        isOpen={avatarManagerState.open}
+        anchorRect={avatarManagerState.anchorRect}
+        onClose={handleCloseAvatarManager}
+      />
     </div>
+  );
+}
+
+export default function App() {
+  const { user } = useAuth();
+
+  return (
+    <Routes>
+      <Route
+        element={
+          <PublicOnlyRoute>
+            <AuthLayout />
+          </PublicOnlyRoute>
+        }
+      >
+        <Route path="/login" element={<Login />} />
+        <Route path="/signup" element={<Signup />} />
+      </Route>
+      <Route
+        path="*"
+        element={
+          <ProtectedRoute>
+            <WorkspaceShell key={user?.id || 'workspace'} />
+          </ProtectedRoute>
+        }
+      />
+    </Routes>
   );
 }

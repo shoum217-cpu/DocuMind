@@ -1,5 +1,6 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { FileText, Image as ImageIcon, Pin, X, BookOpen } from 'lucide-react';
+import { apiFetch } from '../services/api';
 import './DocumentModal.css';
 
 export default function DocumentModal({
@@ -8,6 +9,10 @@ export default function DocumentModal({
   onTogglePin,
   onStudyWithDoc,
 }) {
+  const [pdfBlobUrl, setPdfBlobUrl] = useState(null);
+  const [isLoadingPdf, setIsLoadingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState('');
+
   useEffect(() => {
     if (!doc) return undefined;
     const handleKeyDown = (e) => {
@@ -18,6 +23,58 @@ export default function DocumentModal({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [doc, onClose]);
+
+  // Fetch protected PDF file using authenticated request and create a local Blob URL
+  useEffect(() => {
+    if (!doc || doc.fileType !== 'PDF' || !doc.id) {
+      setPdfBlobUrl(null);
+      setIsLoadingPdf(false);
+      setPdfError('');
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    let activeObjectUrl = null;
+    let cancelled = false;
+
+    const loadProtectedPdf = async () => {
+      setIsLoadingPdf(true);
+      setPdfError('');
+      setPdfBlobUrl(null);
+
+      try {
+        const response = await apiFetch(`/api/documents/${doc.id}/file`, {
+          rawResponse: true,
+          signal: controller.signal,
+        });
+        const blob = await response.blob();
+        if (cancelled) return;
+
+        activeObjectUrl = URL.createObjectURL(blob);
+        setPdfBlobUrl(activeObjectUrl);
+      } catch (error) {
+        if (error?.name === 'AbortError' || cancelled) return;
+        setPdfError(
+          error.message || 'Unable to load PDF preview for this document.'
+        );
+      } finally {
+        if (!cancelled) {
+          setIsLoadingPdf(false);
+        }
+      }
+    };
+
+    loadProtectedPdf();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (activeObjectUrl) {
+        URL.revokeObjectURL(activeObjectUrl);
+      }
+      setPdfBlobUrl(null);
+    };
+  }, [doc?.id, doc?.fileType]);
 
   if (!doc) return null;
 
@@ -66,15 +123,39 @@ export default function DocumentModal({
             {doc.summary || 'No document summary available.'}
           </p>
 
-          {doc.fileType === 'PDF' && doc.pdfUrl ? (
-            <div className="doc-modal__pdf-viewer">
-              <iframe
-                src={doc.pdfUrl}
-                title={doc.name}
-                width="100%"
-                height="500px"
-              />
-            </div>
+          {doc.fileType === 'PDF' ? (
+            isLoadingPdf ? (
+              <div className="doc-modal__placeholder-box" role="status">
+                <BookOpen size={20} className="doc-modal__placeholder-icon" />
+                <div>
+                  <p className="doc-modal__placeholder-title">
+                    Loading PDF preview...
+                  </p>
+                  <p className="doc-modal__placeholder-text">
+                    Fetching document securely from your workspace.
+                  </p>
+                </div>
+              </div>
+            ) : pdfError ? (
+              <div className="doc-modal__placeholder-box" role="alert">
+                <BookOpen size={20} className="doc-modal__placeholder-icon" />
+                <div>
+                  <p className="doc-modal__placeholder-title">
+                    PDF preview unavailable
+                  </p>
+                  <p className="doc-modal__placeholder-text">{pdfError}</p>
+                </div>
+              </div>
+            ) : pdfBlobUrl ? (
+              <div className="doc-modal__pdf-viewer">
+                <iframe
+                  src={pdfBlobUrl}
+                  title={doc.name}
+                  width="100%"
+                  height="500px"
+                />
+              </div>
+            ) : null
           ) : (
             <div className="doc-modal__placeholder-box">
               <BookOpen size={20} className="doc-modal__placeholder-icon" />
@@ -93,8 +174,9 @@ export default function DocumentModal({
         <div className="doc-modal__footer">
           <button
             type="button"
-            className={`doc-modal__btn doc-modal__btn--secondary ${doc.pinned ? 'is-pinned' : ''
-              }`}
+            className={`doc-modal__btn doc-modal__btn--secondary ${
+              doc.pinned ? 'is-pinned' : ''
+            }`}
             onClick={() => onTogglePin(doc.id)}
           >
             <Pin size={15} />

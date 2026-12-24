@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   User,
   Palette,
@@ -14,7 +14,10 @@ import {
   Trash2,
   AlertTriangle,
   Check,
+  Camera,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import Avatar from '../components/profile/Avatar';
 import './SettingsPage.css';
 
 const SETTINGS_CATEGORIES = [
@@ -48,13 +51,6 @@ const THEME_OPTIONS = [
   },
 ];
 
-function getInitials(name) {
-  const parts = (name || '').trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return 'S';
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-}
-
 function SettingsSwitch({ id, checked, onChange, label }) {
   return (
     <button
@@ -80,7 +76,11 @@ export default function SettingsPage({
   onUpdateSettings,
   onClearChats,
   onClearDocuments,
+  onOpenAvatarManager,
 }) {
+  const { user, avatarMeta } = useAuth();
+  const [searchParams] = useSearchParams();
+  const location = useLocation();
   const [activeCategory, setActiveCategory] = useState('profile');
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [profileDraft, setProfileDraft] = useState({
@@ -90,6 +90,17 @@ export default function SettingsPage({
   const [confirmAction, setConfirmAction] = useState(null);
   const [statusMessage, setStatusMessage] = useState('');
   const navigate = useNavigate();
+
+  useEffect(() => {
+    const requestedSection =
+      location.state?.category || searchParams.get('section');
+    if (
+      requestedSection &&
+      SETTINGS_CATEGORIES.some((cat) => cat.id === requestedSection)
+    ) {
+      setActiveCategory(requestedSection);
+    }
+  }, [location.state?.category, location.state?.focusKey, searchParams]);
 
   const handleStartEditProfile = () => {
     setProfileDraft({
@@ -124,9 +135,10 @@ export default function SettingsPage({
     setConfirmAction(null);
   };
 
-  const initials = getInitials(
-    isEditingProfile ? profileDraft.displayName : settings.displayName
-  );
+  const activeDisplayName = isEditingProfile
+    ? profileDraft.displayName
+    : settings.displayName;
+  const hasAvatar = Boolean(avatarMeta?.hasAvatar);
 
   return (
     <div className="page settings-page">
@@ -199,13 +211,55 @@ export default function SettingsPage({
               </div>
 
               <div className="settings__profile-hero">
-                <div className="settings__avatar" aria-hidden="true">
-                  {initials}
+                <div className="settings__avatar-wrap">
+                  <Avatar
+                    size={84}
+                    name={activeDisplayName}
+                    interactive
+                    showChangeLabel
+                    onClick={(event) =>
+                      onOpenAvatarManager?.(
+                        event.currentTarget.getBoundingClientRect()
+                      )
+                    }
+                    ariaLabel={
+                      hasAvatar
+                        ? 'Change or edit profile picture'
+                        : 'Upload profile picture'
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="settings__avatar-touch-badge"
+                    onClick={(event) => {
+                      const wrap = event.currentTarget.closest(
+                        '.settings__avatar-wrap'
+                      );
+                      onOpenAvatarManager?.(
+                        (wrap || event.currentTarget).getBoundingClientRect()
+                      );
+                    }}
+                    aria-label="Profile picture options"
+                  >
+                    <Camera size={13} />
+                  </button>
                 </div>
+
                 <div>
-                  <p className="settings__row-title">{settings.displayName}</p>
+                  <p className="settings__row-title settings__profile-name">
+                    {settings.displayName}
+                  </p>
+                  {user?.username &&
+                    user.username.toLowerCase() !==
+                      (settings.displayName || '').trim().toLowerCase() && (
+                      <p className="settings__profile-handle">
+                        @{user.username}
+                      </p>
+                    )}
                   <p className="settings__row-desc">
-                    Avatar placeholder · Initials update with display name
+                    {hasAvatar
+                      ? 'Click your photo to update your profile picture.'
+                      : 'Add a profile picture to personalize your workspace.'}
                   </p>
                 </div>
               </div>

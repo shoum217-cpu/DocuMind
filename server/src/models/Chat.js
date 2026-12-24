@@ -19,34 +19,60 @@ const attachmentSchema = new mongoose.Schema(
     { _id: false }
 );
 
-const messageSchema = new mongoose.Schema(
-    {
-        id: {
-            type: String,
-            required: true
-        },
-        role: {
-            type: String,
-            enum: ["user", "assistant"],
-            required: true
-        },
-        content: {
-            type: String,
-            default: ""
-        },
-        attachments: {
-            type: [attachmentSchema],
-            default: undefined
-        },
-        timestamp: {
-            type: String,
-            default: "Just now"
-        }
+const messageSchema = new mongoose.Schema({
+    id: {
+        type: String,
+        required: true
     },
+    role: {
+        type: String,
+        enum: ["user", "assistant"],
+        required: true
+    },
+    content: {
+        type: String,
+        default: ""
+    },
+    attachments: {
+        type: [attachmentSchema],
+        default: undefined
+    },
+    timestamp: {
+        type: String,
+        default: "Just now"
+    },
+    versions: {
+        type: [String],
+        default: undefined
+    },
+    activeVersionIndex: {
+        type: Number,
+        default: undefined
+    },
+    documentIds: {
+        type: [
+            {
+                type: mongoose.Schema.Types.ObjectId,
+                ref: "Document"
+            }
+        ],
+        default: undefined
+    },
+    userMessageId: {
+        type: String,
+        default: undefined
+    }
+},
     { _id: false }
 );
 
 const chatSchema = new mongoose.Schema({
+    userId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+        required: true,
+        index: true,
+    },
     title: {
         type: String,
         required: true,

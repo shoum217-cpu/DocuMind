@@ -1,13 +1,17 @@
-import { Menu } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  Camera,
+  ChevronDown,
+  LogOut,
+  Menu,
+  Settings,
+  User,
+} from 'lucide-react';
 import { APP_CONFIG } from '../config/appConfig';
+import { useAuth } from '../context/AuthContext';
+import Avatar from './profile/Avatar';
 import './TopBar.css';
-
-function getInitials(name) {
-  const parts = (name || '').trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return 'S';
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-}
 
 function getStatusDisplay(systemStatus) {
   if (!systemStatus || systemStatus.checking) {
@@ -54,13 +58,89 @@ export default function TopBar({
   isSidebarOpen,
   onOpenSidebar,
   pageTitle,
-  displayName,
   systemStatus,
   onRefreshStatus,
+  onSignOut,
+  onOpenAvatarManager,
 }) {
-  const profileName = displayName?.trim() || APP_CONFIG.user.name;
-  const initials = getInitials(profileName);
+  const { user } = useAuth();
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const menuWrapRef = useRef(null);
+  const menuItemsRef = useRef([]);
+  const navigate = useNavigate();
+
+  const username = user?.username || APP_CONFIG.user.name;
+  const email = user?.email || '';
   const statusInfo = getStatusDisplay(systemStatus);
+
+  useEffect(() => {
+    if (!isMenuOpen) return undefined;
+
+    const handleClickOutside = (event) => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(event.target)) {
+        setIsMenuOpen(false);
+      }
+    };
+
+    const handleEscape = (event) => {
+      if (event.key === 'Escape') {
+        setIsMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isMenuOpen]);
+
+  const handleViewProfile = () => {
+    setIsMenuOpen(false);
+    navigate('/settings?section=profile', {
+      state: { category: 'profile', focusKey: Date.now() },
+    });
+  };
+
+  const handleChangePicture = () => {
+    setIsMenuOpen(false);
+    onOpenAvatarManager?.();
+  };
+
+  const handleOpenSettings = () => {
+    setIsMenuOpen(false);
+    navigate('/settings');
+  };
+
+  const handleSignOutClick = () => {
+    setIsMenuOpen(false);
+    onSignOut?.();
+  };
+
+  const handleMenuKeyDown = (event) => {
+    const items = menuItemsRef.current.filter(Boolean);
+    if (items.length === 0) return;
+
+    const currentIndex = items.indexOf(document.activeElement);
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      const nextIndex =
+        currentIndex < 0 ? 0 : (currentIndex + 1) % items.length;
+      items[nextIndex]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      const prevIndex =
+        currentIndex <= 0 ? items.length - 1 : currentIndex - 1;
+      items[prevIndex]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  };
 
   return (
     <header className="topbar">
@@ -95,14 +175,110 @@ export default function TopBar({
           <span className="topbar__status-text">{statusInfo.label}</span>
         </button>
 
-        <div className="topbar__profile" aria-label="User profile">
-          <div className="topbar__user-meta">
-            <span className="topbar__user-name">{profileName}</span>
-            <span className="topbar__user-role">{APP_CONFIG.user.plan}</span>
-          </div>
-          <div className="topbar__avatar" aria-hidden="true">
-            {initials}
-          </div>
+        <div className="topbar__profile-wrap" ref={menuWrapRef}>
+          <button
+            type="button"
+            className={`topbar__profile ${isMenuOpen ? 'is-open' : ''}`}
+            onClick={() => setIsMenuOpen((prev) => !prev)}
+            aria-label="Account menu"
+            aria-haspopup="menu"
+            aria-expanded={isMenuOpen}
+          >
+            <div className="topbar__user-meta">
+              <span className="topbar__user-name">{username}</span>
+              <span className="topbar__user-role">{APP_CONFIG.user.plan}</span>
+            </div>
+            <Avatar size={32} name={username} />
+            <ChevronDown
+              size={14}
+              className="topbar__chevron"
+              aria-hidden="true"
+            />
+          </button>
+
+          {isMenuOpen && (
+            <div
+              className="topbar__dropdown"
+              role="menu"
+              aria-label="Account options"
+              onKeyDown={handleMenuKeyDown}
+            >
+              <div className="topbar__dropdown-head">
+                <Avatar
+                  size={36}
+                  name={username}
+                  interactive
+                  onClick={handleChangePicture}
+                  ariaLabel="Change profile picture"
+                  title="Change profile picture"
+                />
+                <div className="topbar__dropdown-user">
+                  <span className="topbar__dropdown-name">{username}</span>
+                  {email && (
+                    <span className="topbar__dropdown-email" title={email}>
+                      {email}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="topbar__dropdown-divider" role="separator" />
+
+              <button
+                ref={(el) => {
+                  menuItemsRef.current[0] = el;
+                }}
+                type="button"
+                role="menuitem"
+                className="topbar__dropdown-item"
+                onClick={handleViewProfile}
+              >
+                <User size={15} />
+                <span>View profile</span>
+              </button>
+
+              <button
+                ref={(el) => {
+                  menuItemsRef.current[1] = el;
+                }}
+                type="button"
+                role="menuitem"
+                className="topbar__dropdown-item"
+                onClick={handleChangePicture}
+              >
+                <Camera size={15} />
+                <span>Change profile picture</span>
+              </button>
+
+              <button
+                ref={(el) => {
+                  menuItemsRef.current[2] = el;
+                }}
+                type="button"
+                role="menuitem"
+                className="topbar__dropdown-item"
+                onClick={handleOpenSettings}
+              >
+                <Settings size={15} />
+                <span>Settings</span>
+              </button>
+
+              <div className="topbar__dropdown-divider" role="separator" />
+
+              <button
+                ref={(el) => {
+                  menuItemsRef.current[3] = el;
+                }}
+                type="button"
+                role="menuitem"
+                className="topbar__dropdown-item topbar__dropdown-item--danger"
+                onClick={handleSignOutClick}
+              >
+                <LogOut size={15} />
+                <span>Sign out</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </header>

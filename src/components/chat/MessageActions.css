@@ -1,0 +1,257 @@
+/* Minimal ChatGPT-inspired AI message action bar */
+
+.msg-actions-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.msg-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.msg-action__item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.msg-action__btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 150ms var(--ease-standard),
+    color 150ms var(--ease-standard),
+    transform 120ms var(--ease-standard);
+}
+
+.msg-action__btn:hover:not(:disabled),
+.msg-action__btn.is-open {
+  background-color: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.msg-action__btn:active:not(:disabled) {
+  transform: scale(0.94);
+  background-color: var(--bg-surface-active);
+}
+
+.msg-action__btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.msg-action__item.is-copied .msg-action__btn {
+  color: var(--success);
+}
+
+.msg-action__item.is-copy-error .msg-action__btn {
+  color: var(--danger);
+}
+
+/* Compact dark tooltip */
+.msg-action__tooltip {
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 6px);
+  transform: translateX(-50%) translateY(-2px);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background-color: #18181d;
+  border: 1px solid var(--border-default);
+  color: #f4f4f6;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.48);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 40;
+  transition: opacity 130ms var(--ease-standard),
+    transform 130ms var(--ease-standard),
+    visibility 130ms;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .msg-action__item:not(.is-menu-open) .msg-action__btn:hover + .msg-action__tooltip,
+  .msg-action__item:not(.is-menu-open) .msg-action__btn:focus-visible + .msg-action__tooltip {
+    opacity: 1;
+    visibility: visible;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
+/* Keep "Copied!" / error feedback visible on all devices during feedback window */
+.msg-action__item.is-copied .msg-action__tooltip,
+.msg-action__item.is-copy-error .msg-action__tooltip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+}
+
+/* Three-dot dropdown menu */
+.msg-action__dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 142px;
+  max-width: 164px;
+  padding: 5px;
+  border-radius: 10px;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  box-shadow: var(--shadow-menu);
+  z-index: 45;
+  transform-origin: top left;
+  animation: msg-dropdown-in 150ms var(--ease-standard);
+}
+
+.msg-action__dropdown.is-up {
+  top: auto;
+  bottom: calc(100% + 6px);
+  transform-origin: bottom left;
+}
+
+.msg-action__dropdown.is-right {
+  left: auto;
+  right: 0;
+  transform-origin: top right;
+}
+
+.msg-action__dropdown.is-up.is-right {
+  transform-origin: bottom right;
+}
+
+@keyframes msg-dropdown-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95) translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.msg-action__dropdown-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-size: var(--fs-md);
+  font-weight: 500;
+  color: var(--text-primary);
+  text-align: left;
+  transition: background-color 140ms var(--ease-standard),
+    color 140ms var(--ease-standard);
+}
+
+.msg-action__dropdown-item svg {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.msg-action__dropdown-item:hover:not(:disabled) {
+  background-color: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.msg-action__dropdown-item:hover:not(:disabled) svg {
+  color: var(--text-primary);
+}
+
+.msg-action__dropdown-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Response version navigation (< 1 / 2 >) */
+.msg-action__versions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 4px;
+  padding-left: 4px;
+}
+
+.msg-action__ver-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 150ms var(--ease-standard),
+    color 150ms var(--ease-standard);
+}
+
+.msg-action__ver-btn:hover:not(:disabled) {
+  background-color: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.msg-action__ver-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.msg-action__ver-count {
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  padding: 0 4px;
+  user-select: none;
+}
+
+/* Inline Regenerating status & Error feedback */
+.msg-action__regenerating {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 8px;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+}
+
+.msg-action__error {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--danger-border);
+  background-color: var(--danger-soft);
+  color: var(--danger);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+}
+
+.msg-action__error svg {
+  flex-shrink: 0;
+}
+
+:root[data-reduced-motion='true'] .msg-action__btn:active:not(:disabled) {
+  transform: none;
+}
+
+:root[data-reduced-motion='true'] .msg-action__dropdown {
+  animation: none;
+}
