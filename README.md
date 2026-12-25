@@ -2,9 +2,9 @@
 
 **Learn anywhere. Stay offline.**
 
-DocuMind is a local AI study assistant for students. Upload lecture slides, textbook chapters or handwritten notes exported as searchable PDFs, then ask questions, review explanations and turn the material into study aids. After installation and model downloads, the app can run without an internet connection.
+DocuMind is a local AI study assistant for students. Upload lecture slides, textbook chapters or notes exported as searchable PDFs, then ask questions, review explanations and turn the material into study aids. After setup and model downloads, DocuMind can run offline when MongoDB and Ollama are both running on your machine.
 
-[Quick start](#quick-start) · [First study session](#first-study-session) · [Architecture](#architecture) · [API](#api) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [First study session](#first-study-session) · [Architecture](#architecture) · [Code map](#code-map) · [API](#api) · [Performance](#performance) · [Data and backups](#data-and-backups) · [Troubleshooting](#troubleshooting)
 
 ## What you can do
 
@@ -16,23 +16,43 @@ DocuMind is a local AI study assistant for students. Upload lecture slides, text
 > **How local mode works**  
 > The browser talks to a local Express server. MongoDB stores account and study data, and Ollama runs both AI models. Keep these services running while you study. Local accounts control access through the app. Anyone with direct access to the database or upload directory may still be able to read the underlying data.
 
+## What runs on your computer
+
+| Component | Default location | When it is needed |
+| --- | --- | --- |
+| React app | [localhost:5173](http://localhost:5173) | Browser interface during development |
+| Express API | [localhost:5000](http://localhost:5000/api/health) | Sign-in, PDF access, chat history and AI requests |
+| MongoDB | `127.0.0.1:27017` | Stores accounts, document text, embeddings, chats and saved materials |
+| Ollama | `127.0.0.1:11434` | Creates embeddings and generates answers |
+
+**First installation** needs internet access for dependencies and model downloads. **Later sessions** only require the installed software, local services and saved model files. You can close the internet connection while keeping the local network interfaces active. Opening a previously cached browser tab alone will not start these services.
+
 ## Quick start
 
 ### 1. Install prerequisites
 
-Use [Node.js with npm](https://nodejs.org/), [MongoDB Community Server](https://www.mongodb.com/try/download/community) and [Ollama](https://ollama.com/download). Choose a Node.js version compatible with the Vite version in the root `package.json`. Start your local MongoDB service and open Ollama.
+Use [Node.js with npm](https://nodejs.org/), [MongoDB Community Server](https://www.mongodb.com/try/download/community) and [Ollama](https://ollama.com/download). Use **Node.js 22 LTS** (use a recent 22.x release compatible with both package manifests) for the frontend and backend dependencies. Start MongoDB locally and open Ollama.
 
 From the repository root, install both sets of dependencies and download the models once.
 
 ```sh
-npm install
-npm install --prefix server
+npm ci
+npm ci --prefix server
 ollama pull qwen3:4b
 ollama pull nomic-embed-text
 ollama list
 ```
 
 Both models should appear in the list. If the Ollama app is not already running, start `ollama serve` in a separate terminal.
+
+Run `node --version` and `npm --version` in the same terminal you use to start the app. The two `npm ci` commands expect a matching lockfile in each package directory and replace that directory's installed dependencies. If a lockfile is missing, run `npm install` in the affected directory and review the generated lockfile.
+
+| Model | Used for | When it runs |
+| --- | --- | --- |
+| `nomic-embed-text` | Calculates vectors for comparing text | During indexing and passage search |
+| `qwen3:4b` | Writes explanations and study material | When generating a response |
+
+A short document can go directly into the answer prompt. It still goes through indexing during upload.
 
 ### 2. Configure the backend
 
@@ -52,19 +72,37 @@ JWT_EXPIRES_IN=30d
 MONGO_URI=mongodb://127.0.0.1:27017/documind
 ```
 
-**Check the database setting.** The example uses `MONGO_URI`. Match the key to the `process.env` variable in `server/src/config/db.js`. If you already have a database, keep its existing connection string. The server requires both JWT settings at startup.
+`MONGO_URI` is the database setting read by the server. If you already have a local DocuMind database, keep its existing URI. Both JWT settings are required at startup.
 
-Keep `server/.env`, uploaded files and database backups out of version control.
+Use loopback addresses for MongoDB and Ollama to keep those connections on this machine. Do not commit `server/.env`, personal PDFs, profile images, or database backups. Use synthetic PDFs when sharing examples.
+
+| Variable | Purpose |
+| --- | --- |
+| `PORT` | Express listening port. Keep the frontend API address aligned if you change it. |
+| `OLLAMA_URL` | Base address only. The server appends paths such as `/api/chat` and `/api/embed`. |
+| `LLM_MODEL` | Local generation model tag shown by `ollama list`. |
+| `EMBEDDING_MODEL` | Vector model used for both indexed text and search queries. |
+| `JWT_SECRET` | Private signing key. Changing it invalidates existing tokens. |
+| `JWT_EXPIRES_IN` | Token lifetime. The example sets 30 days. |
+| `MONGO_URI` | MongoDB connection string, including the database name. |
+
+Restart Express after changing `server/.env`. Keep backend secrets out of the frontend configuration.
 
 ### 3. Run DocuMind
 
-Open two terminals in the repository root. Start the backend from the server directory so it can find its environment file and uploads.
+From the repository root, ensure the PDF upload directory exists. The command works in PowerShell and Unix shells and does not replace existing files.
+
+```sh
+node -e "require('node:fs').mkdirSync('server/uploads', { recursive: true })"
+```
+
+Then open two terminals in the repository root. Start the backend from `server/` so it reads `server/.env`.
 
 **Terminal 1 — Express**
 
 ```sh
 cd server
-node src/server.js
+npm start
 ```
 
 **Terminal 2 — Vite**
@@ -75,7 +113,13 @@ npm run dev
 
 Visit [DocuMind](http://localhost:5173/) and create a local account. A signed-out visit to the workspace should redirect to [Sign in](http://localhost:5173/login).
 
-Open [API health](http://localhost:5000/api/health) to confirm that `status` is `OK` and both `database` and `ollama` are `connected`. This endpoint checks service availability. Run a PDF question to verify the models themselves.
+Open [API health](http://localhost:5000/api/health) to confirm that `status` is `OK` and both `database` and `ollama` are `connected`. This endpoint checks service availability. An `OK` response does not verify that both models are installed. Confirm the tags with `ollama list`, then upload a PDF and ask a question to test both models.
+
+### 4. Start again after a reboot
+
+Start MongoDB and Ollama, then repeat the two terminal commands above. You can skip installing packages, pulling models and generating a signing key. If Vite selects a different port, use the local address printed in its terminal.
+
+To stop the development servers, press **Ctrl+C** in each project terminal. MongoDB and Ollama may continue running as separate background services.
 
 ## First study session
 
@@ -83,9 +127,25 @@ Open [API health](http://localhost:5000/api/health) to confirm that `status` is 
 2. Ask a specific question, such as “What are the three main arguments in this chapter? Use only the PDF.”
 3. Follow up with “Explain the second argument using a practical example.”
 4. Try “Create five multiple-choice questions. Put the answer key at the end so I can test myself.”
-5. Save a useful answer under **Study Materials** and reopen the conversation from **Chat History**.
+5. Use **Copy** to copy a reply, or open its **⋯** menu and choose **Retry** to ask the original question again.
+6. Save a useful answer under **Study Materials** and reopen the conversation from **Chat History**.
 
 For a strict reading of the source, include **“Use only the PDF”** in your question. Otherwise, DocuMind may add a section titled **General Explanation (Outside the Document)**. Verify important facts and calculations against the source, especially when an answer draws on selected passages.
+
+### Try a study workflow
+
+Suppose you attach a chapter about database normalization. Start with a question you can verify against the text, then ask for progressively more active practice.
+
+| Goal | Prompt |
+| --- | --- |
+| Understand | “Using only this chapter, explain why repeated data can cause update anomalies.” |
+| Compare | “Compare 1NF, 2NF and 3NF in a table. Indicate which forms the chapter actually covers.” |
+| Apply | “Give me a small example table that violates 2NF. Label any example you create yourself.” |
+| Revise | “Turn the definitions into six flashcards. Put one idea on each card.” |
+| Test yourself | “Ask one question at a time. Wait for my answer before showing the explanation.” |
+| Check evidence | “Which of your claims are directly supported by the attached text? Quote a short supporting phrase for each.” |
+
+**When a reply misses something**, name the chapter, term or example you want. This changes which passages the app searches for. Retry repeats the question, so it may return a similar answer if the same evidence is supplied.
 
 ## Architecture
 
@@ -148,6 +208,48 @@ flowchart TD
 
 The retrieval path combines cosine similarity with keyword matches and can include adjacent chunks. For broad questions, the answer builder can also sample different parts of a document. A summary based on selected passages can miss details. Ask about individual sections for closer coverage.
 
+### Worked example — finding a fact in a lab manual
+
+Imagine a PDF contains the sentence “The Cedar Lab sample is stored in cabinet B4.” A student asks “Where do we keep the Cedar Lab sample?”
+
+1. Express verifies the session. The server looks up the selected document using its ID and the authenticated user's ID.
+2. If the extracted text fits, the language model receives the whole text. Otherwise, the search utility embeds the question and compares it with stored passages. The words *Cedar* and *Lab* also help rank exact matches.
+3. The answer builder combines the evidence, recent conversation and question. Ollama can then answer **Cabinet B4**.
+4. A follow-up such as “Who has the key?” should identify a gap if the manual gives no key holder. A plausible name would still be an unsupported answer.
+5. The client can store the exchange as chat messages. Saving a flashcard creates a separate study material record.
+
+## Code map
+
+Paths are relative to the repository root. Start with the row closest to the behavior you want to change.
+
+| Path | Responsibility |
+| --- | --- |
+| `src/App.jsx` | Routes and workspace layout |
+| `src/pages/Login.jsx`, `src/pages/Signup.jsx` | Account forms and validation |
+| `src/components/auth/`, `src/styles/auth.css` | Shared authentication UI and styling |
+| `server/src/server.js` | Express startup, middleware, upload processing and API routes |
+| `server/src/config/db.js` | MongoDB connection |
+| `server/src/middleware/authMiddleware.js` | Token verification and authenticated request identity |
+| `server/src/models/` | Mongoose schemas and ownership fields |
+| `server/src/utils/extractPDF.js` | Extracts PDF text and releases the parser |
+| `server/src/utils/chunkText.js` | Splits text into overlapping passages |
+| `server/src/utils/generateEmbedding.js` | Calls Ollama's embedding endpoint |
+| `server/src/utils/cosineSimilarity.js` | Compares vectors of equal dimensions |
+| `server/src/utils/searchChunks.js` | Filters passages by account and document, then ranks candidates |
+| `server/src/utils/answerQuestion.js` | Selects evidence, budgets context and handles generation and continuation |
+
+### Data model
+
+| Model | Stores | Relationship |
+| --- | --- | --- |
+| `User` | Login identity and password hash | Owns workspace records through `userId` |
+| `Document` | Original name, file path, size, extracted text and upload date | One uploaded PDF can have many chunks |
+| `Chunk` | Passage text, embedding and sequence index | References both user and document |
+| `Chat` | Title, messages, pin state, timestamps and document IDs | A conversation may reference several PDFs |
+| `StudyMaterial` | Title, category, generated content and source references | Can point back to a chat and its documents |
+
+A chat's full saved history can outgrow the model's context. Only a selection of recent messages is sent with each question. An older message can remain visible in the interface even when the model has no access to it.
+
 ## API
 
 The default API base URL is `http://localhost:5000`. Health, registration and login are public. Send `Authorization: Bearer <token>` on protected requests.
@@ -184,12 +286,85 @@ Send this JSON to `POST /api/ai/ask` with the bearer header and `Content-Type: a
 
 The response contains the Markdown answer in `answer`. For follow-ups, supply previous user and assistant messages as objects with `role` and `content`. Send the current question once in `question`.
 
+### Reproduce a PDF question in Postman
+
+Use a disposable local account and a synthetic PDF. Set a Postman variable named `baseUrl` to `http://localhost:5000`. Keep the token in a private local variable and avoid exporting its value.
+
+1. **Register** with `POST {{baseUrl}}/api/auth/register`. Supply `username` and a password of at least eight characters. Email is optional. Registration returns a user record.
+2. **Sign in** with `POST {{baseUrl}}/api/auth/login`. Use the JSON below, replacing the password placeholder. Copy the response's `token` value into the Bearer Token field for the remaining requests.
+
+```json
+{
+  "login": "cedar_student",
+  "password": "<your local test password>"
+}
+```
+
+3. **Upload** with `POST {{baseUrl}}/api/documents/upload`. Choose **Body → form-data**, set the key to `file`, select **File** as its type and attach the PDF. Let Postman set the multipart boundary. Read `document._id` and `totalChunks` from the response.
+4. **Ask** with `POST {{baseUrl}}/api/ai/ask`. Use the example above with the returned ID. For the Cedar Lab example, change the question to “Where is the Cedar Lab sample stored?”
+5. **Save** with `POST {{baseUrl}}/api/chats`. Supply the real document ID and the answer from step 4. The following example shows the expected shape of the request.
+
+```json
+{
+  "title": "Cedar Lab review",
+  "documentIds": ["507f1f77bcf86cd799439011"],
+  "messages": [
+    { "id": "q1", "role": "user", "content": "Where is the Cedar Lab sample stored?" },
+    { "id": "a1", "role": "assistant", "content": "Cabinet B4." }
+  ]
+}
+```
+
+6. **Verify** with `GET {{baseUrl}}/api/chats`. Check that the saved title and both messages appear. Sign in as another test account and repeat the list request. The first account's chat should be absent.
+
+### Choosing an AI endpoint
+
+| | Document Q&A | Direct chat |
+| --- | --- | --- |
+| Route | `POST /api/ai/ask` | `POST /api/ai/chat` |
+| Input | `question`, `history`, `documentIds` | `prompt` |
+| Output field | `answer` | `reply` |
+| Evidence | Selected PDFs owned by the user | Prompt text only |
+
+Use the document route to answer questions about an upload. Neither generation route replaces the separate chat save operation.
+
+## Performance
+
+### Reading the local model output
+
+Run `ollama list` to see installed models and `ollama ps` during a question to see which models are loaded. Check the processor and context columns before changing settings.
+
+- **Slow first answer** can reflect model loading. Compare two requests in the same session before adjusting the model.
+- **Slow upload** can reflect the number of passages. The upload loop requests one embedding per chunk, so long PDFs take more calls.
+- **Incomplete answer** can mean missing evidence or an output limit. Check the generation log for `done_reason` or the printed completion reason. A length stop points to generation limits. A normal stop with missing facts calls for checking the retrieved text first.
+- **Memory pressure** can increase with larger context settings. Test one change at a time with the same document and question.
+
+### Understanding the answer budget
+
+The expanded Q&A configuration requests an 8,192-token context and up to 2,048 generated tokens per call. Instructions, recent messages, the question and document evidence share the remaining space. The code estimates token usage from text size, so the exact amount of evidence varies with language and formatting.
+
+A length stop can trigger one continuation attempt. That second request takes additional time and may still leave an answer unfinished. A higher output limit alone cannot recover a paragraph that was never retrieved.
+
+## Data and backups
+
+Back up both MongoDB and the files it references before moving machines or changing ownership records.
+
+1. Pause uploads and edits. Record the database name and model tags.
+2. Back up the local database using your MongoDB backup tool. Keep the database backup private because it includes extracted text, messages and account records.
+3. Copy `server/uploads/` and any separate avatar storage directory. Preserve relative paths so document records can still locate their PDFs.
+4. Keep the backend environment settings in a separate protected location. Restore into a test location first and verify that a PDF opens, its chat loads and a saved study item is readable.
+
+**Index changes.** Changing the generation model affects future answers. Changing the embedding model can make existing vectors incompatible with new queries, even when the vectors have the same length. Rebuild the passage index with one consistent embedding model before relying on retrieval. Chunk-size changes also require reprocessing existing PDFs to affect old passages.
+
+**Legacy records.** Documents created before account ownership was introduced may have no `userId`. Back them up and identify the intended owner before assigning any records. Check related chunks, chats and study materials together. Never assign every unowned record to the first user who signs in.
+
 ## Troubleshooting
 
 | Symptom | What to check |
 | --- | --- |
 | Server exits at startup | Run it from `server/` and confirm both JWT variables are set in `.env`. |
 | Health reports `DEGRADED` | Inspect the database and Ollama fields separately. Confirm the MongoDB URI and Ollama address. |
+| A PDF upload fails | Confirm the file is a PDF under the 20 MiB upload limit and that `server/uploads/` exists and is writable. |
 | Models are missing | Run `ollama list` and download any missing model while online. |
 | A PDF has little or no text | Try selecting text in the PDF viewer. Image-only scans need OCR before text extraction. |
 | PDF opens in the app but a direct link returns 401 | The viewer must fetch the file with the bearer header and display the resulting Blob URL. |
@@ -198,7 +373,9 @@ The response contains the Markdown answer in `answer`. For follow-ups, supply pr
 
 ## Development checks
 
+Use disposable accounts and synthetic files for these checks. They describe expected behavior, not a record of completed tests.
+
 - Run `npm run build` from the repository root to check the frontend production build.
 - Open a saved chat after refreshing the browser and confirm its PDF still loads.
 - Use two test accounts. Upload a sample PDF under account A, then confirm account B cannot list, open, update or delete A's records or use A's PDF for Q&A.
-- After the initial setup, disconnect from the internet while keeping local services running. Upload a searchable PDF and ask a question to check offline operation.
+- To check offline operation after setup, disconnect from the internet while leaving local services running. Upload a searchable PDF containing a made-up fact, such as “The Cedar Lab sample is stored in cabinet B4.” Ask where it is stored, then ask for a detail the PDF does not give. Check that DocuMind returns B4 for the first question and does not invent an answer to the second. Save a flashcard and reload to confirm it persists.
