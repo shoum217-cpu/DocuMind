@@ -7,6 +7,7 @@ import {
   X,
   Paperclip,
   Check,
+  Square,
 } from 'lucide-react';
 import './AskInputBox.css';
 
@@ -45,10 +46,13 @@ export default function AskInputBox({
   inputRef: externalRef,
   composerRef,
   isSubmitting = false,
+  canStop = false,
+  onStop,
   availableDocuments = [],
   selectedDocuments = [],
   onSelectExistingDocument,
   onRemoveSelectedDocument,
+  onLocalAttachmentsChange,
   showLibraryInMenu = true,
 }) {
   const [attachments, setAttachments] = useState([]);
@@ -100,6 +104,11 @@ export default function AskInputBox({
     };
   }, [isMenuOpen]);
 
+  // Notify parent whenever local un-uploaded attachments change
+  useEffect(() => {
+    onLocalAttachmentsChange?.(attachments);
+  }, [attachments, onLocalAttachmentsChange]);
+
   // Revoke any remaining object URLs on unmount
   useEffect(() => {
     return () => {
@@ -139,10 +148,11 @@ export default function AskInputBox({
         text: promptText,
         attachments: currentAttachments,
         studyAction,
+        onAccepted: () => {
+          clearLocalAttachments();
+          onChange('');
+        },
       });
-
-      clearLocalAttachments();
-      onChange('');
     },
     focus: () => {
       textareaRef.current?.focus();
@@ -195,6 +205,17 @@ export default function AskInputBox({
     setIsMenuOpen(false);
   };
 
+  const localDocCount = attachments.filter(
+    (item) => item.kind !== 'image'
+  ).length;
+  const activeDocumentCount = selectedDocuments.length + localDocCount;
+  const dynamicPlaceholder =
+    activeDocumentCount === 0
+      ? 'Ask DocuMind anything...'
+      : activeDocumentCount === 1
+        ? 'Ask anything about this document...'
+        : 'Ask anything about your documents...';
+
   const totalAttachedCount = selectedDocuments.length + attachments.length;
   const canSend =
     (value.trim().length > 0 || attachments.length > 0) && !isSubmitting;
@@ -210,10 +231,11 @@ export default function AskInputBox({
         kind,
         file,
       })),
+      onAccepted: () => {
+        clearLocalAttachments();
+        onChange('');
+      },
     });
-
-    clearLocalAttachments();
-    onChange('');
   };
 
   const handleKeyDown = (event) => {
@@ -308,8 +330,8 @@ export default function AskInputBox({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Ask anything about your study material..."
-          aria-label="Ask anything about your study material"
+          placeholder={dynamicPlaceholder}
+          aria-label={dynamicPlaceholder}
           className="ask-box__textarea"
         />
       </div>
@@ -423,17 +445,31 @@ export default function AskInputBox({
         </div>
 
         <div className="ask-box__right-actions">
-          <span className="ask-box__hint">Enter to send</span>
-          <button
-            type="button"
-            className="ask-box__send-btn"
-            onClick={handleSend}
-            disabled={!canSend}
-            aria-label="Send study prompt"
-            title="Send"
-          >
-            <ArrowUp size={17} strokeWidth={2.2} />
-          </button>
+          <span className="ask-box__hint">
+            {canStop ? 'Generating...' : 'Enter to send'}
+          </span>
+          {canStop && onStop ? (
+            <button
+              type="button"
+              className="ask-box__stop-btn"
+              onClick={onStop}
+              aria-label="Stop generating"
+              title="Stop generating"
+            >
+              <Square size={12} fill="currentColor" strokeWidth={1.5} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="ask-box__send-btn"
+              onClick={handleSend}
+              disabled={!canSend}
+              aria-label="Send study prompt"
+              title="Send"
+            >
+              <ArrowUp size={17} strokeWidth={2.2} />
+            </button>
+          )}
         </div>
       </div>
     </div>

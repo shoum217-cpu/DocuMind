@@ -7,6 +7,8 @@ if (!process.env.JWT_EXPIRES_IN) {
     throw new Error("JWT_EXPIRES_IN is missing from .env");
 }
 const answerQuestion = require("./utils/answerQuestion");
+const { streamAnswerQuestion } = answerQuestion;
+const preloadModel = require("./utils/preloadModel");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const User = require("./models/User");
@@ -331,6 +333,7 @@ app.post("/api/auth/login", async (req, res) => {
 });
 
 const PORT = process.env.PORT || 5000;
+const HOST = process.env.HOST || "127.0.0.1";
 
 
 app.get("/api/documents", authMiddleware, async (req, res) => {
@@ -555,29 +558,142 @@ app.post("/api/ai/chat", authMiddleware, async (req, res) => {
 });
 
 app.post("/api/ai/ask", authMiddleware, async (req, res) => {
+    const controller = new AbortController();
+    const onClose = () => {
+        if (!res.writableEnded) {
+            controller.abort();
+        }
+    };
+    res.on("close", onClose);
+
     try {
         const { question, history, documentIds } = req.body;
 
-        if (!question || !question.trim()) {
+        if (!question || typeof question !== "string" || !question.trim()) {
             return res.status(400).json({
                 message: "Please provide a question."
             });
         }
 
+        if (
+            documentIds !== undefined &&
+            documentIds !== null &&
+            !Array.isArray(documentIds)
+        ) {
+            return res.status(400).json({
+                message: "documentIds must be an array of document IDs."
+            });
+        }
+
         const safeHistory = Array.isArray(history) ? history : [];
         const safeDocumentIds = Array.isArray(documentIds) ? documentIds : [];
-        const answer = await answerQuestion(question, safeHistory, safeDocumentIds, req.user.userId);
+        const answer = await answerQuestion(
+            question,
+            safeHistory,
+            safeDocumentIds,
+            req.user.userId,
+            { signal: controller.signal }
+        );
 
         res.json({
             answer: answer
         });
 
     } catch (error) {
+        if (error?.name === "AbortError" || controller.signal.aborted) {
+            return;
+        }
         console.error("AI Ask Error:", error);
 
-        res.status(500).json({
-            message: error.message
+        if (!res.headersSent) {
+            res.status(error.statusCode || 500).json({
+                message: error.message
+            });
+        }
+    } finally {
+        res.off("close", onClose);
+    }
+});
+
+app.post("/api/ai/ask/stream", authMiddleware, async (req, res) => {
+    const { question, history, documentIds } = req.body;
+
+    if (!question || typeof question !== "string" || !question.trim()) {
+        return res.status(400).json({
+            message: "Please provide a question."
         });
+    }
+
+    if (
+        documentIds !== undefined &&
+        documentIds !== null &&
+        !Array.isArray(documentIds)
+    ) {
+        return res.status(400).json({
+            message: "documentIds must be an array of document IDs."
+        });
+    }
+
+    const safeHistory = Array.isArray(history) ? history : [];
+    const safeDocumentIds = Array.isArray(documentIds) ? documentIds : [];
+
+    res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    const controller = new AbortController();
+    const onClose = () => {
+        if (!res.writableEnded) {
+            controller.abort();
+        }
+    };
+    res.on("close", onClose);
+
+    const writeEvent = (payload) => {
+        if (res.writableEnded || res.destroyed) return;
+        res.write(`${JSON.stringify(payload)}\n`);
+    };
+
+    try {
+        const result = await streamAnswerQuestion(
+            question,
+            safeHistory,
+            safeDocumentIds,
+            req.user.userId,
+            {
+                signal: controller.signal,
+                onStatus: (stage, mode) => {
+                    writeEvent({ type: "status", stage, mode });
+                },
+                onDelta: (content) => {
+                    writeEvent({ type: "delta", content });
+                }
+            }
+        );
+
+        writeEvent({
+            type: "done",
+            answer: result.answer,
+            mode: result.mode,
+            limited: result.limited,
+            cancelled: result.cancelled
+        });
+    } catch (error) {
+        if (!(error?.name === "AbortError" || controller.signal.aborted)) {
+            console.error("AI Stream Error:", error);
+            writeEvent({
+                type: "error",
+                statusCode: error.statusCode || 500,
+                message: error.message || "AI response generation failed."
+            });
+        }
+    } finally {
+        res.off("close", onClose);
+        if (!res.writableEnded) {
+            res.end();
+        }
     }
 });
 
@@ -785,7 +901,7 @@ app.patch("/api/chats/:id", authMiddleware, async (req, res) => {
             userId: req.user.userId
         },
             { $set: updates },
-            { new: true, runValidators: true }
+            { returnDocument: "after", runValidators: true }
         );
 
         if (!updatedChat) {
@@ -1001,7 +1117,7 @@ app.post("/api/study-materials", authMiddleware, async (req, res) => {
                     $set: payload,
                     $setOnInsert: { createdAt: new Date() }
                 },
-                { new: true, upsert: true, runValidators: true }
+                { returnDocument: "after", upsert: true, runValidators: true }
             );
 
             return res.status(201).json({
@@ -1319,8 +1435,11 @@ app.delete("/api/users/me/avatar", authMiddleware, async (req, res) => {
 const startServer = async () => {
     await connectDB();
 
-    app.listen(PORT, () => {
-        console.log(`Server running on port ${PORT}`);
+    app.listen(PORT, HOST, () => {
+        console.log(`Server running on http://${HOST}:${PORT}`);
+        preloadModel().catch((err) => {
+            console.error("DocuMind preload unexpected error:", err?.message || err);
+        });
     });
 };
 

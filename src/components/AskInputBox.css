@@ -347,6 +347,30 @@
   opacity: 0.7;
 }
 
+.ask-box__stop-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-surface-active);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast),
+    transform var(--transition-fast);
+}
+
+.ask-box__stop-btn:hover {
+  background-color: var(--bg-surface-hover);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.ask-box__stop-btn:active {
+  transform: scale(0.95);
+}
+
 @media (max-width: 640px) {
   .ask-box__hint {
     display: none;

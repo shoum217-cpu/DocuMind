@@ -25,7 +25,7 @@ import {
 import Login from './pages/Login';
 import Signup from './pages/Signup';
 import { useAuth } from './context/AuthContext';
-import { apiFetch } from './services/api';
+import { apiFetch, apiStreamNdjson } from './services/api';
 import {
   DEFAULT_SETTINGS,
   SETTINGS_STORAGE_KEY,
@@ -241,6 +241,7 @@ function WorkspaceShell() {
   const [activeChatId, setActiveChatId] = useState(null);
   const [selectedDocumentIds, setSelectedDocumentIds] = useState([]);
   const [isAsking, setIsAsking] = useState(false);
+  const [askingHasDocs, setAskingHasDocs] = useState(false);
   const [regeneratingMessageId, setRegeneratingMessageId] = useState(null);
   const [loadingStage, setLoadingStage] = useState(null);
   const [askingStartedAt, setAskingStartedAt] = useState(null);
@@ -252,6 +253,7 @@ function WorkspaceShell() {
     model: null,
   });
   const activeRequestIdRef = useRef(0);
+  const askAbortRef = useRef(null);
   const regenRequestIdRef = useRef(0);
   const regenAbortRef = useRef(null);
   const activeChatIdRef = useRef(null);
@@ -506,8 +508,18 @@ function WorkspaceShell() {
 
   useEffect(() => {
     return () => {
+      askAbortRef.current?.abort();
       regenAbortRef.current?.abort();
     };
+  }, []);
+
+  const cancelActiveAsk = useCallback(() => {
+    activeRequestIdRef.current += 1;
+    askAbortRef.current?.abort();
+    askAbortRef.current = null;
+    setIsAsking(false);
+    setLoadingStage(null);
+    setAskingStartedAt(null);
   }, []);
 
   const cancelRegeneration = useCallback(() => {
@@ -517,8 +529,18 @@ function WorkspaceShell() {
     setRegeneratingMessageId(null);
   }, []);
 
+  const handleStopGenerating = useCallback(() => {
+    if (askAbortRef.current) {
+      askAbortRef.current.abort();
+      return;
+    }
+    if (regenAbortRef.current) {
+      regenAbortRef.current.abort();
+    }
+  }, []);
+
   const handleSignOut = () => {
-    activeRequestIdRef.current += 1;
+    cancelActiveAsk();
     cancelRegeneration();
     setActiveDoc(null);
     logout();
@@ -576,11 +598,8 @@ function WorkspaceShell() {
     setChats((prev) => prev.filter((chat) => chat.id !== chatId));
 
     if (activeChatIdRef.current === chatId) {
-      activeRequestIdRef.current += 1;
+      cancelActiveAsk();
       cancelRegeneration();
-      setIsAsking(false);
-      setLoadingStage(null);
-      setAskingStartedAt(null);
       setMessages([]);
       setActiveChatId(null);
       setSelectedDocumentIds([]);
@@ -766,32 +785,54 @@ function WorkspaceShell() {
     }
   };
 
-  const requestRagAnswer = async (
+  const streamRagAnswer = async (
     question,
     historyForRequest,
     documentIds = [],
-    signal
+    { signal, onDelta, onStatus } = {}
   ) => {
-    const data = await apiFetch('/api/ai/ask', {
-      method: 'POST',
+    let accumulated = '';
+    const doneEvent = await apiStreamNdjson('/api/ai/ask/stream', {
       body: {
         question,
         history: historyForRequest,
         documentIds,
       },
-      ...(signal ? { signal } : {}),
+      signal,
+      onEvent: (evt) => {
+        if (evt.type === 'status') {
+          onStatus?.(evt.stage, evt.mode);
+        } else if (evt.type === 'delta' && typeof evt.content === 'string') {
+          accumulated += evt.content;
+          onDelta?.(evt.content, accumulated);
+        }
+      },
     });
 
-    return data.answer;
+    if (doneEvent && typeof doneEvent.answer === 'string') {
+      return {
+        answer: doneEvent.answer,
+        cancelled: Boolean(doneEvent.cancelled),
+        limited: Boolean(doneEvent.limited),
+        mode: doneEvent.mode,
+      };
+    }
+
+    return {
+      answer: accumulated.trim(),
+      cancelled: false,
+      limited: false,
+      mode: null,
+    };
   };
 
   const resolveDocumentLabel = (docIds, fallbackName) => {
-    if (fallbackName && fallbackName !== 'General Study Workspace') {
-      return fallbackName;
-    }
-    if (docIds.length > 0) {
+    if (Array.isArray(docIds) && docIds.length > 0) {
       const matched = documents.find((d) => d.id === docIds[0]);
       if (matched) return matched.name;
+      if (fallbackName && fallbackName !== 'General Study Workspace') {
+        return fallbackName;
+      }
     }
     return 'General Study Workspace';
   };
@@ -800,9 +841,11 @@ function WorkspaceShell() {
     text,
     attachments,
     studyAction = null,
+    onAccepted,
   }) => {
     const trimmedText = (text || '').trim();
-    if (!trimmedText && attachments.length === 0) return;
+    if (!trimmedText && attachments.length === 0) return false;
+    if (isAsking || regeneratingMessageId) return false;
 
     const attachmentMeta = attachments.map((item) => ({
       name: item.name,
@@ -810,7 +853,6 @@ function WorkspaceShell() {
       kind: item.kind,
     }));
 
-    const requestId = ++activeRequestIdRef.current;
     const existingChatId = activeChatId;
     const existingChat = chats.find((c) => c.id === existingChatId);
 
@@ -822,9 +864,10 @@ function WorkspaceShell() {
       }))
       .filter((msg) => msg.content.trim().length > 0);
 
-    const existingDocumentIds = existingChat
-      ? existingChat.documentIds || []
-      : selectedDocumentIds;
+    const existingDocumentIds = [...selectedDocumentIds];
+    const hasPendingDocUploads = attachments.some(
+      (item) => item.kind !== 'image'
+    );
 
     const userMessage = {
       id: `msg-user-${Date.now()}`,
@@ -851,10 +894,24 @@ function WorkspaceShell() {
         ? attachmentMeta[0].name
         : resolveDocumentLabel(existingDocumentIds, existingChat?.documentName);
 
+    const requestId = ++activeRequestIdRef.current;
+    askAbortRef.current?.abort();
+    const askController = new AbortController();
+    askAbortRef.current = askController;
+    let streamedAssistantId = null;
+    let streamedText = '';
+    let baseMessagesForStop = messagesWithUser;
+    let activeDocumentIdsForStop = existingDocumentIds;
+
     setMessages(messagesWithUser);
     setIsAsking(true);
+    setAskingHasDocs(existingDocumentIds.length > 0 || hasPendingDocUploads);
     setAskingStartedAt(Date.now());
     setLoadingStage('preparing');
+
+    // Clear composer input immediately once submission is accepted,
+    // without waiting for the AI response to finish.
+    onAccepted?.();
 
     if (!existingChatId) {
       setActiveChatId(tempChatId);
@@ -945,11 +1002,17 @@ function WorkspaceShell() {
         uploadedDocuments[0]?.name ||
         resolveDocumentLabel(documentIds, existingChat?.documentName);
 
+      if (requestId === activeRequestIdRef.current) {
+        setAskingHasDocs(documentIds.length > 0);
+      }
+
       const userMessageScoped = {
         ...userMessage,
         documentIds,
       };
       const messagesWithScopedUser = [...messages, userMessageScoped];
+      baseMessagesForStop = messagesWithScopedUser;
+      activeDocumentIdsForStop = documentIds;
 
       const chatWithDocuments = await updateChatInBackend(persistedChatId, {
         documentIds,
@@ -971,20 +1034,63 @@ function WorkspaceShell() {
       }
 
       if (requestId === activeRequestIdRef.current) {
-        setLoadingStage('requesting');
+        setLoadingStage(documentIds.length > 0 ? 'searching' : 'thinking');
       }
 
-      const answer = await requestRagAnswer(
+      streamedAssistantId = `msg-assistant-${Date.now()}`;
+      const result = await streamRagAnswer(
         trimmedText,
         historyForRequest,
-        documentIds
+        documentIds,
+        {
+          signal: askController.signal,
+          onStatus: (stage) => {
+            if (requestId === activeRequestIdRef.current) {
+              setLoadingStage(stage);
+            }
+          },
+          onDelta: (_delta, accumulated) => {
+            streamedText = accumulated;
+            if (requestId !== activeRequestIdRef.current) return;
+            setMessages((prev) => {
+              const existingIdx = prev.findIndex(
+                (m) => m.id === streamedAssistantId
+              );
+              const liveMsg = {
+                id: streamedAssistantId,
+                role: 'assistant',
+                content: accumulated,
+                versions: [accumulated],
+                activeVersionIndex: 0,
+                documentIds,
+                userMessageId: userMessage.id,
+                isStreaming: true,
+                timestamp: 'Just now',
+              };
+              if (existingIdx >= 0) {
+                const copy = prev.slice();
+                copy[existingIdx] = liveMsg;
+                return copy;
+              }
+              return [...prev, liveMsg];
+            });
+          },
+        }
       );
 
+      const finalAnswer = (result.answer || streamedText).trim();
+      if (!finalAnswer) {
+        if (requestId === activeRequestIdRef.current) {
+          setMessages(messagesWithScopedUser);
+        }
+        return;
+      }
+
       const assistantMessage = {
-        id: `msg-assistant-${Date.now()}`,
+        id: streamedAssistantId,
         role: 'assistant',
-        content: answer,
-        versions: [answer],
+        content: finalAnswer,
+        versions: [finalAnswer],
         activeVersionIndex: 0,
         documentIds,
         userMessageId: userMessage.id,
@@ -992,6 +1098,10 @@ function WorkspaceShell() {
       };
 
       const completedMessages = [...messagesWithScopedUser, assistantMessage];
+
+      if (requestId === activeRequestIdRef.current) {
+        setMessages(completedMessages);
+      }
 
       const updatedChat = await updateChatInBackend(persistedChatId, {
         messages: completedMessages,
@@ -1001,21 +1111,52 @@ function WorkspaceShell() {
         prev.map((c) => (c.id === persistedChatId ? updatedChat : c))
       );
 
-      if (studyAction) {
+      if (studyAction && !result.cancelled) {
         await saveStudyMaterialIfNeeded({
           studyAction,
-          content: answer,
+          content: finalAnswer,
           documentIds,
           documentName: resolvedDocName,
           chatId: persistedChatId,
           sourceMessageId: userMessage.id,
         });
       }
-
-      if (requestId === activeRequestIdRef.current) {
-        setMessages(completedMessages);
-      }
     } catch (error) {
+      if (error?.name === 'AbortError' || askController.signal.aborted) {
+        const partial = streamedText.trim();
+        if (partial && streamedAssistantId) {
+          const partialMsg = {
+            id: streamedAssistantId,
+            role: 'assistant',
+            content: partial,
+            versions: [partial],
+            activeVersionIndex: 0,
+            documentIds: activeDocumentIdsForStop,
+            userMessageId: userMessage.id,
+            timestamp: 'Just now',
+          };
+          const partialMessages = [...baseMessagesForStop, partialMsg];
+          if (requestId === activeRequestIdRef.current) {
+            setMessages(partialMessages);
+          }
+          if (persistedChatId) {
+            try {
+              const updatedChat = await updateChatInBackend(persistedChatId, {
+                messages: partialMessages,
+              });
+              setChats((prev) =>
+                prev.map((c) => (c.id === persistedChatId ? updatedChat : c))
+              );
+            } catch {
+              // Ignore persistence failure during cancellation
+            }
+          }
+        } else if (requestId === activeRequestIdRef.current) {
+          setMessages(baseMessagesForStop);
+        }
+        return;
+      }
+
       console.error('AI request error:', error);
 
       if (!persistedChatId) {
@@ -1046,6 +1187,7 @@ function WorkspaceShell() {
       }
     } finally {
       if (requestId === activeRequestIdRef.current) {
+        askAbortRef.current = null;
         setIsAsking(false);
         setLoadingStage(null);
         setAskingStartedAt(null);
@@ -1064,9 +1206,15 @@ function WorkspaceShell() {
 
     const baseMessages = messages.filter((msg) => msg.id !== errorMsgId);
     const requestId = ++activeRequestIdRef.current;
+    askAbortRef.current?.abort();
+    const askController = new AbortController();
+    askAbortRef.current = askController;
+    const streamedAssistantId = `msg-assistant-${Date.now()}`;
+    let streamedText = '';
+
     let targetChatId = activeChatId;
     const currentChat = chats.find((c) => c.id === targetChatId);
-    const retryDocumentIds = currentChat?.documentIds || selectedDocumentIds;
+    const retryDocumentIds = [...selectedDocumentIds];
     const retryDocName = resolveDocumentLabel(
       retryDocumentIds,
       currentChat?.documentName
@@ -1074,8 +1222,9 @@ function WorkspaceShell() {
 
     setMessages(baseMessages);
     setIsAsking(true);
+    setAskingHasDocs(retryDocumentIds.length > 0);
     setAskingStartedAt(Date.now());
-    setLoadingStage('requesting');
+    setLoadingStage(retryDocumentIds.length > 0 ? 'searching' : 'thinking');
 
     try {
       if (!targetChatId || String(targetChatId).startsWith('temp-chat-')) {
@@ -1092,22 +1241,67 @@ function WorkspaceShell() {
         }
       }
 
-      const answer = await requestRagAnswer(
+      const result = await streamRagAnswer(
         question,
         historyForRequest || [],
-        retryDocumentIds
+        retryDocumentIds,
+        {
+          signal: askController.signal,
+          onStatus: (stage) => {
+            if (requestId === activeRequestIdRef.current) {
+              setLoadingStage(stage);
+            }
+          },
+          onDelta: (_delta, accumulated) => {
+            streamedText = accumulated;
+            if (requestId !== activeRequestIdRef.current) return;
+            setMessages((prev) => {
+              const idx = prev.findIndex((m) => m.id === streamedAssistantId);
+              const liveMsg = {
+                id: streamedAssistantId,
+                role: 'assistant',
+                content: accumulated,
+                versions: [accumulated],
+                activeVersionIndex: 0,
+                documentIds: retryDocumentIds,
+                ...(sourceMessageId ? { userMessageId: sourceMessageId } : {}),
+                isStreaming: true,
+                timestamp: 'Just now',
+              };
+              if (idx >= 0) {
+                const copy = prev.slice();
+                copy[idx] = liveMsg;
+                return copy;
+              }
+              return [...prev, liveMsg];
+            });
+          },
+        }
       );
+
+      const finalAnswer = (result.answer || streamedText).trim();
+      if (!finalAnswer) {
+        if (requestId === activeRequestIdRef.current) {
+          setMessages(baseMessages);
+        }
+        return;
+      }
+
       const assistantMessage = {
-        id: `msg-assistant-${Date.now()}`,
+        id: streamedAssistantId,
         role: 'assistant',
-        content: answer,
-        versions: [answer],
+        content: finalAnswer,
+        versions: [finalAnswer],
         activeVersionIndex: 0,
         documentIds: retryDocumentIds,
         ...(sourceMessageId ? { userMessageId: sourceMessageId } : {}),
         timestamp: 'Just now',
       };
       const completedMessages = [...baseMessages, assistantMessage];
+
+      if (requestId === activeRequestIdRef.current) {
+        setMessages(completedMessages);
+      }
 
       const updatedChat = await updateChatInBackend(targetChatId, {
         messages: completedMessages,
@@ -1116,21 +1310,52 @@ function WorkspaceShell() {
         prev.map((c) => (c.id === targetChatId ? updatedChat : c))
       );
 
-      if (studyAction) {
+      if (studyAction && !result.cancelled) {
         await saveStudyMaterialIfNeeded({
           studyAction,
-          content: answer,
+          content: finalAnswer,
           documentIds: retryDocumentIds,
           documentName: retryDocName,
           chatId: targetChatId,
           sourceMessageId,
         });
       }
-
-      if (requestId === activeRequestIdRef.current) {
-        setMessages(completedMessages);
-      }
     } catch (error) {
+      if (error?.name === 'AbortError' || askController.signal.aborted) {
+        const partial = streamedText.trim();
+        if (partial) {
+          const partialMsg = {
+            id: streamedAssistantId,
+            role: 'assistant',
+            content: partial,
+            versions: [partial],
+            activeVersionIndex: 0,
+            documentIds: retryDocumentIds,
+            ...(sourceMessageId ? { userMessageId: sourceMessageId } : {}),
+            timestamp: 'Just now',
+          };
+          const partialMessages = [...baseMessages, partialMsg];
+          if (requestId === activeRequestIdRef.current) {
+            setMessages(partialMessages);
+          }
+          if (targetChatId) {
+            try {
+              const updatedChat = await updateChatInBackend(targetChatId, {
+                messages: partialMessages,
+              });
+              setChats((prev) =>
+                prev.map((c) => (c.id === targetChatId ? updatedChat : c))
+              );
+            } catch {
+              // Ignore persistence error during cancellation
+            }
+          }
+        } else if (requestId === activeRequestIdRef.current) {
+          setMessages(baseMessages);
+        }
+        return;
+      }
+
       console.error('AI retry error:', error);
       const errorMessage = {
         id: `msg-error-${Date.now()}`,
@@ -1150,6 +1375,7 @@ function WorkspaceShell() {
       }
     } finally {
       if (requestId === activeRequestIdRef.current) {
+        askAbortRef.current = null;
         setIsAsking(false);
         setLoadingStage(null);
         setAskingStartedAt(null);
@@ -1279,18 +1505,28 @@ function WorkspaceShell() {
     setAssistantRegenerationError(assistantMsgId, '');
 
     try {
-      const freshAnswer = await requestRagAnswer(
+      const result = await streamRagAnswer(
         questionText,
         priorHistory,
         resolvedDocIds,
-        controller.signal
+        { signal: controller.signal }
       );
+      const freshAnswer = (result.answer || '').trim();
 
       if (
         controller.signal.aborted ||
+        result.cancelled ||
         requestEpoch !== regenRequestIdRef.current ||
         activeChatIdRef.current !== targetChatId
       ) {
+        return;
+      }
+
+      if (!freshAnswer) {
+        setAssistantRegenerationError(
+          assistantMsgId,
+          'The AI returned an empty response. Please try again.'
+        );
         return;
       }
 
@@ -1416,11 +1652,8 @@ function WorkspaceShell() {
     const targetChat = chats.find((c) => c.id === chatId);
     if (!targetChat) return;
 
-    activeRequestIdRef.current += 1;
+    cancelActiveAsk();
     cancelRegeneration();
-    setIsAsking(false);
-    setLoadingStage(null);
-    setAskingStartedAt(null);
     setActiveChatId(targetChat.id);
     setSelectedDocumentIds(
       Array.isArray(targetChat.documentIds) ? targetChat.documentIds : []
@@ -1430,11 +1663,8 @@ function WorkspaceShell() {
   };
 
   const handleNewChat = () => {
-    activeRequestIdRef.current += 1;
+    cancelActiveAsk();
     cancelRegeneration();
-    setIsAsking(false);
-    setLoadingStage(null);
-    setAskingStartedAt(null);
     setMessages([]);
     setActiveChatId(null);
     setSelectedDocumentIds([]);
@@ -1453,11 +1683,8 @@ function WorkspaceShell() {
   };
 
   const handleStudyWithDoc = (doc) => {
-    activeRequestIdRef.current += 1;
+    cancelActiveAsk();
     cancelRegeneration();
-    setIsAsking(false);
-    setLoadingStage(null);
-    setAskingStartedAt(null);
     setMessages([]);
     setActiveChatId(null);
     setSelectedDocumentIds([doc.id]);
@@ -1513,8 +1740,10 @@ function WorkspaceShell() {
                   onRetryPrompt={handleRetryPrompt}
                   onRegenerateMessage={handleRegenerateMessage}
                   onSwitchMessageVersion={handleSwitchMessageVersion}
+                  onStopGenerating={handleStopGenerating}
                   activeChatId={activeChatId}
                   isAsking={isAsking}
+                  askingHasDocs={askingHasDocs}
                   regeneratingMessageId={regeneratingMessageId}
                   loadingStage={loadingStage}
                   askingStartedAt={askingStartedAt}

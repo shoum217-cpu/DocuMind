@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
@@ -75,9 +75,9 @@ const MARKDOWN_COMPONENTS = {
   ),
 };
 
-export default function MarkdownMessage({ content }) {
+function MarkdownMessage({ content, isStreaming = false }) {
   return (
-    <div className="md-content">
+    <div className={`md-content ${isStreaming ? 'is-streaming' : ''}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeHighlight]}
@@ -85,6 +85,11 @@ export default function MarkdownMessage({ content }) {
       >
         {content}
       </ReactMarkdown>
+      {isStreaming && (
+        <span className="md-streaming-cursor" aria-hidden="true" />
+      )}
     </div>
   );
 }
+
+export default memo(MarkdownMessage);

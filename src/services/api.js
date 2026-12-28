@@ -109,3 +109,96 @@ export function isConnectionError(error) {
     )
   );
 }
+
+export async function apiStreamNdjson(
+  pathOrUrl,
+  { body, signal, onEvent } = {}
+) {
+  const url = resolveUrl(pathOrUrl);
+  const attachAuth = isInternalApiUrl(url);
+  const requestToken = attachAuth ? getTokenFn() : null;
+
+  const headers = new Headers({
+    'Content-Type': 'application/json',
+    Accept: 'application/x-ndjson',
+  });
+  if (attachAuth && requestToken) {
+    headers.set('Authorization', `Bearer ${requestToken}`);
+  }
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body ?? {}),
+    signal,
+  });
+
+  if (response.status === 401 && attachAuth) {
+    onUnauthorizedFn(requestToken);
+    const errorData = await response.json().catch(() => ({}));
+    const err = new Error(
+      errorData.message || 'Your session has expired. Please sign in again.'
+    );
+    err.status = 401;
+    throw err;
+  }
+
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    const err = new Error(
+      errorData.message || `Request failed with status ${response.status}`
+    );
+    err.status = response.status;
+    err.data = errorData;
+    throw err;
+  }
+
+  if (!response.body) {
+    throw new Error('Streaming is not supported in this browser environment.');
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let finalEvent = null;
+
+  const handleLine = (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    const evt = JSON.parse(trimmed);
+    if (evt.type === 'error') {
+      const err = new Error(evt.message || 'AI response generation failed.');
+      err.status = evt.statusCode || 500;
+      throw err;
+    }
+    if (evt.type === 'done') {
+      finalEvent = evt;
+    }
+    onEvent?.(evt);
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        handleLine(line);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      handleLine(buffer);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore already released lock
+    }
+  }
+
+  return finalEvent;
+}
