@@ -8,6 +8,7 @@ if (!process.env.JWT_EXPIRES_IN) {
 }
 const answerQuestion = require("./utils/answerQuestion");
 const { streamAnswerQuestion } = answerQuestion;
+const handleIdentityQuestion = require("./utils/handleIdentityQuestion");
 const preloadModel = require("./utils/preloadModel");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
@@ -27,7 +28,18 @@ const cors = require("cors");
 const connectDB = require("./config/db");
 const Document = require("./models/Document");
 const Chat = require("./models/Chat");
+const ChatImage = require("./models/ChatImage");
 const StudyMaterial = require("./models/StudyMaterial");
+const {
+    CHAT_IMAGES_DIR,
+    ALLOWED_MIME_TYPES: CHAT_IMAGE_MIME_TYPES,
+    MAX_IMAGES_PER_MESSAGE,
+    MAX_IMAGE_FILE_BYTES,
+    validateChatImageBuffer,
+    resolveChatImagePath,
+    generateChatImageFilename,
+    safeDeleteChatImageFiles
+} = require("./utils/chatImageStorage");
 const {
     AVATARS_DIR,
     ALLOWED_MIME_TYPES,
@@ -83,6 +95,63 @@ const collectMessageDocumentIds = (messages) => {
 
     return ids;
 };
+
+const collectMessageImageIds = (messages) => {
+    const ids = [];
+    if (!Array.isArray(messages)) return ids;
+
+    for (const msg of messages) {
+        if (msg && Array.isArray(msg.imageIds)) {
+            for (const imgId of msg.imageIds) {
+                const strId = String(imgId);
+                if (!ids.includes(strId)) {
+                    ids.push(strId);
+                }
+            }
+        }
+        if (msg && Array.isArray(msg.attachments)) {
+            for (const att of msg.attachments) {
+                if (att && att.imageId) {
+                    const strId = String(att.imageId);
+                    if (!ids.includes(strId)) {
+                        ids.push(strId);
+                    }
+                }
+            }
+        }
+    }
+
+    return ids;
+};
+
+const validateOwnedImages = async (imageIds, userId) => {
+    if (!Array.isArray(imageIds)) return false;
+    const uniqueIds = [...new Set(imageIds.map((id) => String(id)))];
+    if (!uniqueIds.every((id) => mongoose.Types.ObjectId.isValid(id))) {
+        return false;
+    }
+    if (uniqueIds.length === 0) return true;
+    const count = await ChatImage.countDocuments({
+        _id: { $in: uniqueIds },
+        userId
+    });
+    return count === uniqueIds.length;
+};
+
+const chatImageUpload = multer({
+    storage: multer.memoryStorage(),
+    fileFilter: (_req, file, cb) => {
+        if (CHAT_IMAGE_MIME_TYPES.has(file.mimetype)) {
+            cb(null, true);
+        } else {
+            cb(new Error("Only PNG, JPG, JPEG, and WEBP images are allowed."));
+        }
+    },
+    limits: {
+        fileSize: MAX_IMAGE_FILE_BYTES,
+        files: MAX_IMAGES_PER_MESSAGE
+    }
+});
 
 const app = express();
 
@@ -512,9 +581,17 @@ app.post("/api/ai/chat", authMiddleware, async (req, res) => {
     try {
         const { prompt } = req.body;
 
-        if (!prompt) {
+        if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
             return res.status(400).json({
                 message: "Please provide a prompt."
+            });
+        }
+
+        const identityAnswer = handleIdentityQuestion(prompt);
+        if (identityAnswer) {
+            console.log("DocuMind mode: IDENTITY (chat)");
+            return res.status(200).json({
+                reply: identityAnswer
             });
         }
 
@@ -567,11 +644,25 @@ app.post("/api/ai/ask", authMiddleware, async (req, res) => {
     res.on("close", onClose);
 
     try {
-        const { question, history, documentIds } = req.body;
+        const { question, history, documentIds, imageIds } = req.body;
 
-        if (!question || typeof question !== "string" || !question.trim()) {
+        const safeImageIds = Array.isArray(imageIds) ? imageIds : [];
+        if (
+            imageIds !== undefined &&
+            imageIds !== null &&
+            !Array.isArray(imageIds)
+        ) {
             return res.status(400).json({
-                message: "Please provide a question."
+                message: "imageIds must be an array of image IDs."
+            });
+        }
+
+        if (
+            (!question || typeof question !== "string" || !question.trim()) &&
+            safeImageIds.length === 0
+        ) {
+            return res.status(400).json({
+                message: "Please provide a question or attach an image."
             });
         }
 
@@ -588,11 +679,11 @@ app.post("/api/ai/ask", authMiddleware, async (req, res) => {
         const safeHistory = Array.isArray(history) ? history : [];
         const safeDocumentIds = Array.isArray(documentIds) ? documentIds : [];
         const answer = await answerQuestion(
-            question,
+            typeof question === "string" ? question : "",
             safeHistory,
             safeDocumentIds,
             req.user.userId,
-            { signal: controller.signal }
+            { signal: controller.signal, imageIds: safeImageIds }
         );
 
         res.json({
@@ -616,11 +707,26 @@ app.post("/api/ai/ask", authMiddleware, async (req, res) => {
 });
 
 app.post("/api/ai/ask/stream", authMiddleware, async (req, res) => {
-    const { question, history, documentIds } = req.body;
+    const { question, history, documentIds, imageIds } = req.body;
 
-    if (!question || typeof question !== "string" || !question.trim()) {
+    if (
+        imageIds !== undefined &&
+        imageIds !== null &&
+        !Array.isArray(imageIds)
+    ) {
         return res.status(400).json({
-            message: "Please provide a question."
+            message: "imageIds must be an array of image IDs."
+        });
+    }
+
+    const safeImageIds = Array.isArray(imageIds) ? imageIds : [];
+
+    if (
+        (!question || typeof question !== "string" || !question.trim()) &&
+        safeImageIds.length === 0
+    ) {
+        return res.status(400).json({
+            message: "Please provide a question or attach an image."
         });
     }
 
@@ -658,12 +764,13 @@ app.post("/api/ai/ask/stream", authMiddleware, async (req, res) => {
 
     try {
         const result = await streamAnswerQuestion(
-            question,
+            typeof question === "string" ? question : "",
             safeHistory,
             safeDocumentIds,
             req.user.userId,
             {
                 signal: controller.signal,
+                imageIds: safeImageIds,
                 onStatus: (stage, mode) => {
                     writeEvent({ type: "status", stage, mode });
                 },
@@ -694,6 +801,160 @@ app.post("/api/ai/ask/stream", authMiddleware, async (req, res) => {
         if (!res.writableEnded) {
             res.end();
         }
+    }
+});
+
+// Authenticated chat image upload, retrieval, and deletion
+app.post(
+    "/api/images/upload",
+    authMiddleware,
+    (req, res, next) => {
+        chatImageUpload.array("images", MAX_IMAGES_PER_MESSAGE)(req, res, (err) => {
+            if (err) {
+                return res.status(400).json({
+                    message:
+                        err.code === "LIMIT_FILE_SIZE"
+                            ? "Image exceeds the 10 MB size limit."
+                            : err.code === "LIMIT_FILE_COUNT"
+                                ? `You can upload up to ${MAX_IMAGES_PER_MESSAGE} images per message.`
+                                : err.message || "Invalid image upload."
+                });
+            }
+            next();
+        });
+    },
+    async (req, res) => {
+        const writtenFilenames = [];
+        try {
+            const files = Array.isArray(req.files) ? req.files : [];
+            if (files.length === 0) {
+                return res.status(400).json({
+                    message: "Please select at least one image to upload."
+                });
+            }
+
+            let linkedChatId = null;
+            if (req.body?.chatId) {
+                if (!mongoose.Types.ObjectId.isValid(req.body.chatId)) {
+                    return res.status(400).json({ message: "Invalid chat ID." });
+                }
+                const ownedChat = await Chat.findOne({
+                    _id: req.body.chatId,
+                    userId: req.user.userId
+                }).select("_id");
+                if (!ownedChat) {
+                    return res.status(404).json({ message: "Conversation not found." });
+                }
+                linkedChatId = ownedChat._id;
+            }
+
+            const validated = [];
+            for (const file of files) {
+                const check = validateChatImageBuffer(file.buffer);
+                if (!check.valid) {
+                    return res.status(400).json({ message: check.message });
+                }
+                validated.push({ file, check });
+            }
+
+            await fs.mkdir(CHAT_IMAGES_DIR, { recursive: true });
+
+            const savedImages = [];
+            for (const { file, check } of validated) {
+                const filename = generateChatImageFilename(req.user.userId, check.ext);
+                const targetPath = resolveChatImagePath(filename);
+                await fs.writeFile(targetPath, file.buffer);
+                writtenFilenames.push(filename);
+
+                const doc = await ChatImage.create({
+                    userId: req.user.userId,
+                    chatId: linkedChatId,
+                    filename,
+                    originalName: String(file.originalname || "image").slice(0, 180),
+                    mimeType: check.mimeType,
+                    size: file.buffer.length,
+                    width: check.width,
+                    height: check.height
+                });
+
+                savedImages.push({
+                    id: String(doc._id),
+                    originalName: doc.originalName,
+                    mimeType: doc.mimeType,
+                    size: doc.size,
+                    width: doc.width,
+                    height: doc.height
+                });
+            }
+
+            res.status(201).json({ images: savedImages });
+        } catch (error) {
+            await safeDeleteChatImageFiles(writtenFilenames);
+            console.error("Chat Image Upload Error:", error);
+            res.status(500).json({
+                message: "Failed to upload image."
+            });
+        }
+    }
+);
+
+app.get("/api/images/:id/file", authMiddleware, async (req, res) => {
+    try {
+        const { id } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ message: "Invalid image ID." });
+        }
+
+        const image = await ChatImage.findOne({
+            _id: id,
+            userId: req.user.userId
+        }).lean();
+
+        if (!image) {
+            return res.status(404).json({ message: "Image not found." });
+        }
+
+        const filePath = resolveChatImagePath(image.filename);
+        if (!filePath) {
+            return res.status(404).json({ message: "Image file not found." });
+        }
+
+        res.setHeader("Content-Type", image.mimeType);
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Cache-Control", "private, no-store");
+
+        res.sendFile(filePath, (err) => {
+            if (err && !res.headersSent) {
+                res.status(404).json({ message: "Image file not found." });
+            }
+        });
+    } catch (error) {
+        console.error("Get Chat Image Error:", error);
+        res.status(500).json({ message: "Failed to load image." });
+    }
+});
+
+app.delete("/api/images/:id", authMiddleware, async (req, res) => {
+    try {
+        const { id } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ message: "Invalid image ID." });
+        }
+
+        const deleted = await ChatImage.findOneAndDelete({
+            _id: id,
+            userId: req.user.userId
+        });
+
+        if (!deleted) {
+            return res.status(404).json({ message: "Image not found." });
+        }
+
+        await safeDeleteChatImageFiles([deleted.filename]);
+        res.status(200).json({ message: "Image deleted.", deletedImageId: deleted._id });
+    } catch (error) {
+        console.error("Delete Chat Image Error:", error);
+        res.status(500).json({ message: "Failed to delete image." });
     }
 });
 
@@ -940,6 +1201,28 @@ app.delete("/api/chats/:id", authMiddleware, async (req, res) => {
             return res.status(404).json({
                 message: "Conversation not found."
             });
+        }
+
+        // Clean up chat images belonging to this deleted conversation
+        const referencedImageIds = collectMessageImageIds(deletedChat.messages);
+        const ownedImages = await ChatImage.find({
+            userId: req.user.userId,
+            $or: [
+                { chatId: deletedChat._id },
+                ...(referencedImageIds.length > 0
+                    ? [{ _id: { $in: referencedImageIds } }]
+                    : [])
+            ]
+        }).lean();
+
+        if (ownedImages.length > 0) {
+            const imgIds = ownedImages.map((img) => img._id);
+            const imgFiles = ownedImages.map((img) => img.filename);
+            await ChatImage.deleteMany({
+                _id: { $in: imgIds },
+                userId: req.user.userId
+            });
+            await safeDeleteChatImageFiles(imgFiles);
         }
 
         res.status(200).json({

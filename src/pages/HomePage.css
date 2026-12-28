@@ -1,18 +1,27 @@
-/* Welcome mode */
+/* Shared base */
 .home {
   flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
   display: flex;
+  flex-direction: column;
+}
+
+/* Welcome mode — centered independently from active conversation */
+.home--welcome {
+  align-items: center;
   justify-content: center;
-  padding: 36px 24px 56px;
+  padding: 20px 24px clamp(36px, 9vh, 96px);
+  overflow-y: auto;
 }
 
 .home__container {
   width: 100%;
-  max-width: 720px;
+  max-width: 800px;
   display: flex;
   flex-direction: column;
   gap: 28px;
-  margin-top: clamp(16px, 8vh, 72px);
 }
 
 .home__welcome {
@@ -37,7 +46,7 @@
 }
 
 .home__description {
-  max-width: 540px;
+  max-width: 560px;
   margin: 2px auto 0;
   font-size: var(--fs-md);
   color: var(--text-muted);
@@ -47,29 +56,34 @@
 .home__composer {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 18px;
 }
 
 .home__suggestions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: center;
-  gap: 8px;
-  padding-top: 2px;
+  align-items: center;
+  gap: 10px;
 }
 
 .home__suggestion-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
+  justify-content: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 15px;
   border-radius: 999px;
   border: 1px solid var(--border-subtle);
   background-color: var(--bg-surface-subtle);
   font-size: var(--fs-sm);
+  font-weight: 500;
   color: var(--text-secondary);
-  transition: background-color var(--transition-fast), border-color var(--transition-fast),
-    color var(--transition-fast);
+  white-space: nowrap;
+  transition: background-color 160ms var(--ease-standard),
+    border-color 160ms var(--ease-standard),
+    color 160ms var(--ease-standard);
 }
 
 .home__suggestion-chip svg {
@@ -79,7 +93,7 @@
 
 .home__suggestion-chip:hover:not(:disabled) {
   background-color: var(--bg-surface);
-  border-color: var(--border-default);
+  border-color: var(--accent-border);
   color: var(--text-primary);
 }
 
@@ -97,12 +111,12 @@
 /* Conversation mode */
 .home--chat {
   position: relative;
-  flex: 1;
+  width: 100%;
+  min-width: 0;
   min-height: 0;
   height: 100%;
   padding: 0;
-  display: flex;
-  flex-direction: column;
+  align-items: stretch;
   justify-content: flex-start;
   overflow: hidden;
 }
@@ -135,14 +149,19 @@
 
 .home__thread {
   flex: 1;
+  width: 100%;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 24px 24px 16px;
 }
 
 .home__messages {
-  max-width: 780px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: 850px;
+  min-width: 0;
+  margin-inline: auto;
   display: flex;
   flex-direction: column;
   gap: 24px;
@@ -165,6 +184,42 @@
   background-color: var(--bg-surface-active);
   border: 1px solid var(--border-default);
   color: var(--text-primary);
+}
+
+.chat-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.chat-images:last-child {
+  margin-bottom: 0;
+}
+
+.chat-image-thumb-btn {
+  padding: 0;
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  border-radius: 10px;
+  overflow: hidden;
+  display: inline-flex;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), transform var(--transition-fast);
+}
+
+.chat-image-thumb-btn:hover {
+  border-color: var(--accent-border);
+  transform: scale(1.02);
+}
+
+.chat-image-thumb {
+  max-width: 240px;
+  max-height: 200px;
+  width: auto;
+  height: auto;
+  object-fit: cover;
+  display: block;
 }
 
 .chat-attachments {
@@ -342,19 +397,35 @@
 
 /* Bottom-docked composer */
 .home__composer-dock {
+  width: 100%;
+  min-width: 0;
   flex-shrink: 0;
-  padding: 10px 24px 18px;
+  padding: 10px 24px 20px;
   background-color: var(--bg-canvas);
 }
 
 .home__composer-dock-inner {
-  max-width: 780px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: 850px;
+  min-width: 0;
+  margin-inline: auto;
+}
+
+@media (max-width: 720px) {
+  .home__suggestions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .home__suggestion-chip {
+    width: 100%;
+    padding: 0 12px;
+  }
 }
 
 @media (max-width: 640px) {
-  .home {
-    padding: 20px 16px 40px;
+  .home--welcome {
+    padding: 20px 16px 32px;
   }
 
   .home--chat {
@@ -363,15 +434,10 @@
 
   .home__container {
     gap: 22px;
-    margin-top: 12px;
   }
 
   .home__subheading {
     font-size: var(--fs-base);
-  }
-
-  .home__suggestions {
-    justify-content: flex-start;
   }
 
   .home__thread {

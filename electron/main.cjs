@@ -1,6 +1,9 @@
 const fs = require('fs');
 const path = require('path');
-const { app, BrowserWindow, Menu, screen, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, screen, shell } = require('electron');
+
+const MIN_ZOOM_FACTOR = 0.67;
+const MAX_ZOOM_FACTOR = 2.0;
 
 const APP_NAME = 'DocuMind';
 const ALLOWED_DEV_ORIGINS = new Set([
@@ -38,6 +41,54 @@ if (!gotSingleInstanceLock) {
 }
 
 let mainWindow = null;
+
+function isTrustedSender(event) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (event.sender !== mainWindow.webContents) return false;
+  try {
+    const senderUrl = event.senderFrame?.url || event.sender.getURL();
+    if (!senderUrl) return false;
+    const origin = new URL(senderUrl).origin;
+    return origin === TARGET_ORIGIN || ALLOWED_DEV_ORIGINS.has(origin);
+  } catch {
+    return false;
+  }
+}
+
+function clampZoomFactor(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return null;
+  return Math.min(MAX_ZOOM_FACTOR, Math.max(MIN_ZOOM_FACTOR, num));
+}
+
+function registerDesktopIpcHandlers() {
+  ipcMain.handle('documind:get-zoom', (event) => {
+    if (!isTrustedSender(event)) return 1;
+    return mainWindow.webContents.getZoomFactor();
+  });
+
+  ipcMain.handle('documind:set-zoom', (event, rawFactor) => {
+    if (!isTrustedSender(event)) return 1;
+    const factor = clampZoomFactor(rawFactor);
+    if (factor === null) {
+      return mainWindow.webContents.getZoomFactor();
+    }
+    mainWindow.webContents.setZoomFactor(factor);
+    return mainWindow.webContents.getZoomFactor();
+  });
+
+  ipcMain.handle('documind:is-fullscreen', (event) => {
+    if (!isTrustedSender(event)) return false;
+    return mainWindow.isFullScreen();
+  });
+
+  ipcMain.handle('documind:toggle-fullscreen', (event) => {
+    if (!isTrustedSender(event)) return false;
+    const next = !mainWindow.isFullScreen();
+    mainWindow.setFullScreen(next);
+    return next;
+  });
+}
 
 function isAllowedExternalUrl(rawUrl) {
   try {
@@ -233,6 +284,21 @@ function createMainWindow() {
     }
   );
 
+  // Keep pinch visual zoom locked once; application zoom is controlled cleanly via webContents.setZoomFactor
+  win.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
+
+  win.on('enter-full-screen', () => {
+    if (!win.isDestroyed()) {
+      win.webContents.send('documind:fullscreen-changed', true);
+    }
+  });
+
+  win.on('leave-full-screen', () => {
+    if (!win.isDestroyed()) {
+      win.webContents.send('documind:fullscreen-changed', false);
+    }
+  });
+
   win.on('closed', () => {
     if (mainWindow === win) {
       mainWindow = null;
@@ -260,6 +326,7 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(() => {
+  registerDesktopIpcHandlers();
   createMainWindow();
 
   app.on('activate', () => {

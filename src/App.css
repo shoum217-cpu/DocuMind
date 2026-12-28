@@ -3,6 +3,7 @@
   display: flex;
   background-color: var(--bg-canvas);
   color: var(--text-primary);
+  overflow-x: hidden;
 }
 
 .app-main {

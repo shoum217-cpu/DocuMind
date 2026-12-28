@@ -2,10 +2,14 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDown,
+  CalendarDays,
+  CodeXml,
   FileText,
   Image as ImageIcon,
+  Layers,
+  Lightbulb,
+  ListChecks,
   RotateCcw,
-  Sparkles,
 } from 'lucide-react';
 import logoImg from '../../logo.png';
 import {
@@ -14,11 +18,22 @@ import {
 } from '../config/studyActions';
 import AskInputBox from '../components/AskInputBox';
 import MarkdownMessage from '../components/MarkdownMessage';
+import AuthenticatedChatImage from '../components/chat/AuthenticatedChatImage';
+import ImagePreviewModal from '../components/chat/ImagePreviewModal';
 import MessageActions, {
   getCleanResponseText,
   getMessageVersionInfo,
 } from '../components/chat/MessageActions';
 import './HomePage.css';
+
+const SUGGESTION_ICONS = {
+  lightbulb: Lightbulb,
+  codeXml: CodeXml,
+  calendarDays: CalendarDays,
+  listChecks: ListChecks,
+  fileText: FileText,
+  layers: Layers,
+};
 
 function AiLoadingStatus({ stage, startedAt, hasDocumentContext = true }) {
   const [elapsedSeconds, setElapsedSeconds] = useState(() =>
@@ -52,6 +67,10 @@ function AiLoadingStatus({ stage, startedAt, hasDocumentContext = true }) {
     stageLabel = 'Reading relevant sections...';
   } else if (stage === 'writing') {
     stageLabel = 'Writing your answer...';
+  } else if (stage === 'preparing_image') {
+    stageLabel = 'Preparing image...';
+  } else if (stage === 'analyzing_image') {
+    stageLabel = 'Analyzing image...';
   } else if (stage === 'thinking') {
     stageLabel = 'Thinking...';
   } else if (stage === 'requesting') {
@@ -89,23 +108,38 @@ const ChatMessageItem = memo(function ChatMessageItem({
   onSwitchMessageVersion,
   onToggleMenu,
   onCloseMenu,
+  onPreviewImage,
 }) {
   if (msg.role === 'user') {
+    const imageAttachments = (msg.attachments || []).filter(
+      (file) => file.kind === 'image'
+    );
+    const docAttachments = (msg.attachments || []).filter(
+      (file) => file.kind !== 'image'
+    );
+
     return (
       <div className="chat-msg chat-msg--user">
         <div className="chat-bubble chat-bubble--user">
-          {msg.attachments && msg.attachments.length > 0 && (
+          {imageAttachments.length > 0 && (
+            <div className="chat-images">
+              {imageAttachments.map((file, idx) => (
+                <AuthenticatedChatImage
+                  key={`${file.imageId || file.name}-${idx}`}
+                  attachment={file}
+                  onPreview={onPreviewImage}
+                />
+              ))}
+            </div>
+          )}
+          {docAttachments.length > 0 && (
             <div className="chat-attachments">
-              {msg.attachments.map((file, idx) => (
+              {docAttachments.map((file, idx) => (
                 <span
                   key={`${file.name}-${idx}`}
                   className="chat-attachment-pill"
                 >
-                  {file.kind === 'image' ? (
-                    <ImageIcon size={13} />
-                  ) : (
-                    <FileText size={13} />
-                  )}
+                  <FileText size={13} />
                   <span>{file.name}</span>
                 </span>
               ))}
@@ -196,6 +230,7 @@ export default function HomePage({
   onRegenerateMessage,
   onSwitchMessageVersion,
   onStopGenerating,
+  homeActionsRef,
   activeChatId,
   isAsking,
   askingHasDocs = false,
@@ -208,6 +243,7 @@ export default function HomePage({
   const [openActionMenuMsgId, setOpenActionMenuMsgId] = useState(null);
   const [localAttachments, setLocalAttachments] = useState([]);
   const [showScrollButton, setShowScrollButton] = useState(false);
+  const [previewImage, setPreviewImage] = useState(null);
 
   const inputRef = useRef(null);
   const composerRef = useRef(null);
@@ -267,6 +303,40 @@ export default function HomePage({
     isNearBottomRef.current = true;
     setShowScrollButton(false);
   }, [activeChatId, hasConversation]);
+
+  // Expose imperative actions to the centralized keyboard shortcut hook
+  useEffect(() => {
+    if (!homeActionsRef) return undefined;
+    homeActionsRef.current = {
+      focusInput: () => {
+        inputRef.current?.focus();
+      },
+      openDocumentPicker: () => {
+        composerRef.current?.openDocumentPicker?.();
+      },
+      openLibraryMenu: () => {
+        composerRef.current?.openLibraryMenu?.();
+      },
+      scrollToLatest: () => {
+        scrollToBottom(false);
+      },
+      scrollToFirst: () => {
+        if (threadRef.current) {
+          threadRef.current.scrollTo({
+            top: 0,
+            behavior: reducedMotion ? 'auto' : 'smooth',
+          });
+          isNearBottomRef.current = false;
+          setShowScrollButton(true);
+        }
+      },
+    };
+    return () => {
+      if (homeActionsRef.current) {
+        homeActionsRef.current = null;
+      }
+    };
+  }, [homeActionsRef, scrollToBottom, reducedMotion]);
 
   // Auto-scroll only when the user is near the bottom
   const lastMsgContentLen =
@@ -346,7 +416,7 @@ export default function HomePage({
 
   if (!hasConversation) {
     return (
-      <div className="home">
+      <div className="home home--welcome">
         <div className="home__container">
           <section className="home__welcome" aria-labelledby="home-heading">
             <h1 id="home-heading" className="home__heading">
@@ -375,6 +445,7 @@ export default function HomePage({
               onSelectExistingDocument={onSelectExistingDocument}
               onRemoveSelectedDocument={onRemoveSelectedDocument}
               onLocalAttachmentsChange={setLocalAttachments}
+              onPreviewImage={setPreviewImage}
             />
 
             <div
@@ -383,6 +454,7 @@ export default function HomePage({
             >
               {activeSuggestions.map((action) => {
                 const isSelected = pendingAction?.id === action.id;
+                const Icon = SUGGESTION_ICONS[action.icon] || Lightbulb;
                 return (
                   <button
                     key={action.id}
@@ -393,7 +465,7 @@ export default function HomePage({
                     onClick={() => handleSuggestedActionClick(action)}
                     disabled={isBusy}
                   >
-                    <Sparkles size={12} aria-hidden="true" />
+                    <Icon size={15} strokeWidth={1.85} aria-hidden="true" />
                     <span>{action.label}</span>
                   </button>
                 );
@@ -401,6 +473,11 @@ export default function HomePage({
             </div>
           </div>
         </div>
+
+        <ImagePreviewModal
+          image={previewImage}
+          onClose={() => setPreviewImage(null)}
+        />
       </div>
     );
   }
@@ -428,6 +505,7 @@ export default function HomePage({
               onSwitchMessageVersion={onSwitchMessageVersion}
               onToggleMenu={handleToggleMenu}
               onCloseMenu={handleCloseMenu}
+              onPreviewImage={setPreviewImage}
             />
           ))}
 
@@ -472,6 +550,7 @@ export default function HomePage({
             onChange={onDraftPromptChange}
             onSubmitPrompt={handleComposerSubmit}
             inputRef={inputRef}
+            composerRef={composerRef}
             isSubmitting={isBusy}
             canStop={isBusy}
             onStop={onStopGenerating}
@@ -479,9 +558,15 @@ export default function HomePage({
             selectedDocuments={selectedDocuments}
             onSelectExistingDocument={onSelectExistingDocument}
             onRemoveSelectedDocument={onRemoveSelectedDocument}
+            onPreviewImage={setPreviewImage}
           />
         </div>
       </div>
+
+      <ImagePreviewModal
+        image={previewImage}
+        onClose={() => setPreviewImage(null)}
+      />
     </div>
   );
 }

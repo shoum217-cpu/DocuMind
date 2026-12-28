@@ -1,11 +1,25 @@
-const { contextBridge } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
 
-// Expose only minimal, read-only desktop environment metadata to the renderer.
+// Expose only minimal, narrowly scoped desktop APIs to the renderer.
 // Sensitive APIs (require, fs, child_process, process, unrestricted IPC) are never exposed.
 contextBridge.exposeInMainWorld(
   'documindDesktop',
   Object.freeze({
     isElectron: true,
     platform: process.platform,
+    setZoomFactor: (factor) => ipcRenderer.invoke('documind:set-zoom', factor),
+    getZoomFactor: () => ipcRenderer.invoke('documind:get-zoom'),
+    toggleFullscreen: () => ipcRenderer.invoke('documind:toggle-fullscreen'),
+    isFullscreen: () => ipcRenderer.invoke('documind:is-fullscreen'),
+    onFullscreenChange: (callback) => {
+      if (typeof callback !== 'function') {
+        return () => {};
+      }
+      const listener = (_event, isFull) => callback(Boolean(isFull));
+      ipcRenderer.on('documind:fullscreen-changed', listener);
+      return () => {
+        ipcRenderer.removeListener('documind:fullscreen-changed', listener);
+      };
+    },
   })
 );

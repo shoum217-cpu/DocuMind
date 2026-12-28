@@ -2,7 +2,7 @@
 
 **Learn anywhere. Stay offline.**
 
-DocuMind is a local AI study assistant for students. Upload lecture slides, textbook chapters or notes exported as searchable PDFs, then ask questions, review explanations and turn the material into study aids. After setup and model downloads, DocuMind can run offline when MongoDB and Ollama are both running on your machine.
+DocuMind is a local AI study assistant for students that runs either in the browser (Vite) or as an Electron desktop app from the same codebase. Upload lecture slides, textbook chapters or notes exported as searchable PDFs—and attach images for visual analysis—then ask questions, review explanations and turn the material into study aids. After setup and model downloads, DocuMind can run offline when MongoDB and Ollama are both running on your machine.
 
 [Quick start](#quick-start) · [First study session](#first-study-session) · [Architecture](#architecture) · [Code map](#code-map) · [API](#api) · [Performance](#performance) · [Data and backups](#data-and-backups) · [Troubleshooting](#troubleshooting)
 
@@ -20,10 +20,10 @@ DocuMind is a local AI study assistant for students. Upload lecture slides, text
 
 | Component | Default location | When it is needed |
 | --- | --- | --- |
-| React app | [localhost:5173](http://localhost:5173) | Browser interface during development |
-| Express API | [localhost:5000](http://localhost:5000/api/health) | Sign-in, PDF access, chat history and AI requests |
-| MongoDB | `127.0.0.1:27017` | Stores accounts, document text, embeddings, chats and saved materials |
-| Ollama | `127.0.0.1:11434` | Creates embeddings and generates answers |
+| React app (Browser or Electron renderer) | [localhost:5173](http://localhost:5173) | Browser tab (`npm run dev`) or Electron window (`npm run desktop:dev`) |
+| Express API | [localhost:5000](http://localhost:5000/api/health) | Sign-in, PDF/image access, chat history and AI requests |
+| MongoDB | `127.0.0.1:27017` | Stores accounts, document text, embeddings, image metadata, chats and saved materials |
+| Ollama | `127.0.0.1:11434` | Creates embeddings, answers text/PDF questions and analyzes images |
 
 **First installation** needs internet access for dependencies and model downloads. **Later sessions** only require the installed software, local services and saved model files. You can close the internet connection while keeping the local network interfaces active. Opening a previously cached browser tab alone will not start these services.
 
@@ -38,19 +38,21 @@ From the repository root, install both sets of dependencies and download the mod
 ```sh
 npm ci
 npm ci --prefix server
-ollama pull qwen3:4b
+ollama pull qwen3:4b-instruct-2507-q4_K_M
 ollama pull nomic-embed-text
+ollama pull qwen2.5vl:3b
 ollama list
 ```
 
-Both models should appear in the list. If the Ollama app is not already running, start `ollama serve` in a separate terminal.
+All three models should appear in the list. If the Ollama app is not already running, start `ollama serve` in a separate terminal. (The older `qwen3:4b` tag is only needed if you intentionally roll back `LLM_MODEL`.)
 
 Run `node --version` and `npm --version` in the same terminal you use to start the app. The two `npm ci` commands expect a matching lockfile in each package directory and replace that directory's installed dependencies. If a lockfile is missing, run `npm install` in the affected directory and review the generated lockfile.
 
 | Model | Used for | When it runs |
 | --- | --- | --- |
-| `nomic-embed-text` | Calculates vectors for comparing text | During indexing and passage search |
-| `qwen3:4b` | Writes explanations and study material | When generating a response |
+| `nomic-embed-text` | Calculates vectors for comparing text | During PDF indexing and passage search |
+| `qwen3:4b-instruct-2507-q4_K_M` | Writes general answers, PDF explanations and study material (non-thinking instruct model) | When generating text or document responses |
+| `qwen2.5vl:3b` | Understands attached images and combined image + PDF questions | When images are attached (Vision / Hybrid modes) |
 
 A short document can go directly into the answer prompt. It still goes through indexing during upload.
 
@@ -65,8 +67,10 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```dotenv
 PORT=5000
 OLLAMA_URL=http://127.0.0.1:11434
-LLM_MODEL=qwen3:4b
+LLM_MODEL=qwen3:4b-instruct-2507-q4_K_M
+VISION_MODEL=qwen2.5vl:3b
 EMBEDDING_MODEL=nomic-embed-text
+AI_PRELOAD=true
 JWT_SECRET=replace_with_generated_value
 JWT_EXPIRES_IN=30d
 MONGO_URI=mongodb://127.0.0.1:27017/documind
@@ -74,14 +78,16 @@ MONGO_URI=mongodb://127.0.0.1:27017/documind
 
 `MONGO_URI` is the database setting read by the server. If you already have a local DocuMind database, keep its existing URI. Both JWT settings are required at startup.
 
-Use loopback addresses for MongoDB and Ollama to keep those connections on this machine. Do not commit `server/.env`, personal PDFs, profile images, or database backups. Use synthetic PDFs when sharing examples.
+Use loopback addresses for MongoDB and Ollama to keep those connections on this machine. Do not commit `server/.env`, personal PDFs, chat images, profile images, or database backups. Use synthetic PDFs when sharing examples.
 
 | Variable | Purpose |
 | --- | --- |
 | `PORT` | Express listening port. Keep the frontend API address aligned if you change it. |
 | `OLLAMA_URL` | Base address only. The server appends paths such as `/api/chat` and `/api/embed`. |
 | `LLM_MODEL` | Local generation model tag shown by `ollama list`. |
+| `VISION_MODEL` | Local multimodal vision model tag used when images are attached. |
 | `EMBEDDING_MODEL` | Vector model used for both indexed text and search queries. |
+| `AI_PRELOAD` | Optional (`true`/`false`). Warms up the local LLM asynchronously at startup to reduce first-message latency. |
 | `JWT_SECRET` | Private signing key. Changing it invalidates existing tokens. |
 | `JWT_EXPIRES_IN` | Token lifetime. The example sets 30 days. |
 | `MONGO_URI` | MongoDB connection string, including the database name. |
@@ -96,7 +102,21 @@ From the repository root, ensure the PDF upload directory exists. The command wo
 node -e "require('node:fs').mkdirSync('server/uploads', { recursive: true })"
 ```
 
-Then open two terminals in the repository root. Start the backend from `server/` so it reads `server/.env`.
+DocuMind supports **two development modes** from the same codebase:
+
+#### Option A — Electron desktop mode (single command)
+
+Starts the Express backend, the Vite dev server and the Electron desktop window together:
+
+```sh
+npm run desktop:dev
+```
+
+In Electron mode, native application-wide zoom (`Ctrl/Cmd +`, `Ctrl/Cmd -`, `Ctrl/Cmd 0`, `Ctrl/Cmd + Scroll`) is handled via Electron's `webContents.setZoomFactor` IPC bridge.
+
+#### Option B — Browser development mode (two terminals)
+
+Open two terminals in the repository root. Start the backend from `server/` so it reads `server/.env`.
 
 **Terminal 1 — Express**
 
@@ -113,13 +133,17 @@ npm run dev
 
 Visit [DocuMind](http://localhost:5173/) and create a local account. A signed-out visit to the workspace should redirect to [Sign in](http://localhost:5173/login).
 
-Open [API health](http://localhost:5000/api/health) to confirm that `status` is `OK` and both `database` and `ollama` are `connected`. This endpoint checks service availability. An `OK` response does not verify that both models are installed. Confirm the tags with `ollama list`, then upload a PDF and ask a question to test both models.
+In browser mode, Electron-only APIs are safely disabled, native browser zoom shortcuts remain untouched, and desktop-only shortcut entries are hidden from Settings → Keyboard Shortcuts.
+
+#### Verify services
+
+Open [API health](http://localhost:5000/api/health) to confirm that `status` is `OK` and both `database` and `ollama` are `connected`. This endpoint checks service availability. An `OK` response does not verify that all models are installed. Confirm the tags with `ollama list`, then test a general question, a PDF question and an image question.
 
 ### 4. Start again after a reboot
 
-Start MongoDB and Ollama, then repeat the two terminal commands above. You can skip installing packages, pulling models and generating a signing key. If Vite selects a different port, use the local address printed in its terminal.
+Start MongoDB and Ollama, then run either `npm run desktop:dev` (Electron) or the two terminal commands above (Browser). You can skip installing packages, pulling models and generating a signing key. If Vite selects a different port, use the local address printed in its terminal.
 
-To stop the development servers, press **Ctrl+C** in each project terminal. MongoDB and Ollama may continue running as separate background services.
+To stop the development servers, press **Ctrl+C** in the project terminal(s). MongoDB and Ollama may continue running as separate background services.
 
 ## First study session
 
@@ -157,7 +181,8 @@ Suppose you attach a chapter about database normalization. Start with a question
 | Storage | MongoDB, Mongoose, local filesystem | Records, extracted text, embeddings and PDF files |
 | Text extraction | pdf-parse | Reads the PDF text layer |
 | Embeddings | nomic-embed-text via Ollama | Represents questions and passages as vectors |
-| Answer generation | qwen3:4b via Ollama | Writes an answer using the supplied evidence |
+| Answer generation | qwen3:4b-instruct-2507-q4_K_M via Ollama | Writes general and document-grounded answers (streaming NDJSON supported) |
+| Vision / Hybrid | qwen2.5vl:3b via Ollama | Analyzes attached images and combined image + PDF prompts |
 
 ### Authentication and ownership
 
@@ -265,8 +290,12 @@ The default API base URL is `http://localhost:5000`. Health, registration and lo
 | GET | `/api/documents` | List the account's documents |
 | GET | `/api/documents/:id/file` | Read a protected PDF |
 | DELETE | `/api/documents/:id` | Delete an owned document |
-| POST | `/api/ai/ask` | Ask a question about selected PDFs |
+| POST | `/api/ai/ask` | Ask a question (General, Document, Vision or Hybrid mode) |
+| POST | `/api/ai/ask/stream` | Stream an answer as NDJSON events (supports cancellation) |
 | POST | `/api/ai/chat` | Send a direct prompt to Ollama |
+| POST | `/api/images/upload` | Upload a chat image as multipart field `image` or `file` |
+| GET | `/api/images/:id/file` | Read an authenticated chat image |
+| DELETE | `/api/images/:id` | Delete an owned chat image |
 | GET, POST | `/api/chats` | List or create chats |
 | PATCH, DELETE | `/api/chats/:id` | Update or delete an owned chat |
 | GET, POST | `/api/study-materials` | List or save study materials |

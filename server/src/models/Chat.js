@@ -14,6 +14,23 @@ const attachmentSchema = new mongoose.Schema(
             type: String,
             enum: ["image", "document"],
             default: "document"
+        },
+        imageId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "ChatImage",
+            default: undefined
+        },
+        mimeType: {
+            type: String,
+            default: undefined
+        },
+        width: {
+            type: Number,
+            default: undefined
+        },
+        height: {
+            type: Number,
+            default: undefined
         }
     },
     { _id: false }
@@ -54,6 +71,15 @@ const messageSchema = new mongoose.Schema({
             {
                 type: mongoose.Schema.Types.ObjectId,
                 ref: "Document"
+            }
+        ],
+        default: undefined
+    },
+    imageIds: {
+        type: [
+            {
+                type: mongoose.Schema.Types.ObjectId,
+                ref: "ChatImage"
             }
         ],
         default: undefined

@@ -10,7 +10,20 @@ import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
 import DocumentModal from './components/DocumentModal';
 import AvatarManager from './components/profile/AvatarActions';
-import { getMessageVersionInfo } from './components/chat/MessageActions';
+import ZoomIndicator from './components/ZoomIndicator';
+import ChatSearchModal from './components/ChatSearchModal';
+import {
+  getCleanResponseText,
+  getMessageVersionInfo,
+} from './components/chat/MessageActions';
+import useKeyboardShortcuts from './hooks/useKeyboardShortcuts';
+import {
+  DEFAULT_ZOOM_PERCENT,
+  getNextZoomLevel,
+  getPrevZoomLevel,
+  isElectronEnvironment,
+  normalizeZoomPercent,
+} from './config/keyboardShortcuts';
 import HomePage from './pages/HomePage';
 import DocumentsPage from './pages/DocumentsPage';
 import PinnedPage from './pages/PinnedPage';
@@ -157,27 +170,63 @@ function toPersistableMessages(msgs) {
         versions,
         activeVersionIndex,
         documentIds,
+        imageIds,
         userMessageId,
-      }) => ({
-        id,
-        role,
-        content: content || '',
-        ...(attachments && attachments.length > 0 ? { attachments } : {}),
-        timestamp: timestamp || 'Just now',
-        ...(Array.isArray(versions) && versions.length > 0
-          ? {
-              versions,
-              activeVersionIndex: Number.isInteger(activeVersionIndex)
-                ? activeVersionIndex
-                : versions.length - 1,
-            }
-          : {}),
-        ...(Array.isArray(documentIds)
-          ? { documentIds: documentIds.map((docId) => String(docId)) }
-          : {}),
-        ...(userMessageId ? { userMessageId } : {}),
-      })
+      }) => {
+        const cleanAttachments = Array.isArray(attachments)
+          ? attachments.map(({ name, size, kind, imageId, mimeType, width, height }) => ({
+              name,
+              size: size || '',
+              kind: kind || 'document',
+              ...(imageId ? { imageId: String(imageId) } : {}),
+              ...(mimeType ? { mimeType } : {}),
+              ...(typeof width === 'number' ? { width } : {}),
+              ...(typeof height === 'number' ? { height } : {}),
+            }))
+          : undefined;
+
+        return {
+          id,
+          role,
+          content: content || '',
+          ...(cleanAttachments && cleanAttachments.length > 0
+            ? { attachments: cleanAttachments }
+            : {}),
+          timestamp: timestamp || 'Just now',
+          ...(Array.isArray(versions) && versions.length > 0
+            ? {
+                versions,
+                activeVersionIndex: Number.isInteger(activeVersionIndex)
+                  ? activeVersionIndex
+                  : versions.length - 1,
+              }
+            : {}),
+          ...(Array.isArray(documentIds)
+            ? { documentIds: documentIds.map((docId) => String(docId)) }
+            : {}),
+          ...(Array.isArray(imageIds)
+            ? { imageIds: imageIds.map((imgId) => String(imgId)) }
+            : {}),
+          ...(userMessageId ? { userMessageId } : {}),
+        };
+      }
     );
+}
+
+const IMAGE_FOLLOW_UP_PATTERN =
+  /\b(?:(?:this|the|that|above|previous|attached|uploaded)\s+(?:image|screenshot|photo|picture|diagram|chart|graph|code|question|problem|equation|formula|table|flowchart)|second\s+step|first\s+step|third\s+step|last\s+step|that\s+formula|question\s+(?:number\s+)?\d+|q\s*\d+|wrong\s+with\s+this\s+code|explain\s+the\s+diagram|from\s+the\s+(?:image|screenshot|photo))\b/i;
+
+function resolveFollowUpImageIds(text, currentMessages) {
+  if (!text || !IMAGE_FOLLOW_UP_PATTERN.test(text)) {
+    return [];
+  }
+  const latestImageMsg = [...currentMessages]
+    .reverse()
+    .find(
+      (msg) =>
+        Array.isArray(msg.imageIds) && msg.imageIds.length > 0
+    );
+  return latestImageMsg ? latestImageMsg.imageIds.map((id) => String(id)) : [];
 }
 
 function getUserSettingsKey(userId) {
@@ -276,10 +325,97 @@ function WorkspaceShell() {
   );
   const [draftPrompt, setDraftPrompt] = useState('');
   const [activeDoc, setActiveDoc] = useState(null);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [zoomIndicatorVisible, setZoomIndicatorVisible] = useState(false);
+  const zoomTimerRef = useRef(null);
+  const homeActionsRef = useRef(null);
   const [avatarManagerState, setAvatarManagerState] = useState({
     open: false,
     anchorRect: null,
   });
+
+  const zoomPercent = normalizeZoomPercent(
+    settings.zoomPercent ?? DEFAULT_ZOOM_PERCENT
+  );
+  const zoomAppliedOnBootRef = useRef(false);
+
+  // Restore persisted native Electron zoom level once per workspace mount
+  useEffect(() => {
+    if (!isElectronEnvironment() || zoomAppliedOnBootRef.current) return;
+    if (typeof window.documindDesktop?.setZoomFactor !== 'function') return;
+    zoomAppliedOnBootRef.current = true;
+
+    window.documindDesktop
+      .setZoomFactor(zoomPercent / 100)
+      .then((appliedFactor) => {
+        if (typeof appliedFactor === 'number' && Number.isFinite(appliedFactor)) {
+          const appliedPercent = normalizeZoomPercent(Math.round(appliedFactor * 100));
+          setSettings((prev) =>
+            prev.zoomPercent === appliedPercent
+              ? prev
+              : { ...prev, zoomPercent: appliedPercent }
+          );
+        }
+      })
+      .catch(() => {});
+  }, [zoomPercent]);
+
+  useEffect(() => {
+    return () => {
+      if (zoomTimerRef.current) {
+        clearTimeout(zoomTimerRef.current);
+      }
+    };
+  }, []);
+
+  const flashZoomIndicator = useCallback(() => {
+    setZoomIndicatorVisible(true);
+    if (zoomTimerRef.current) {
+      clearTimeout(zoomTimerRef.current);
+    }
+    zoomTimerRef.current = setTimeout(() => {
+      setZoomIndicatorVisible(false);
+      zoomTimerRef.current = null;
+    }, 1500);
+  }, []);
+
+  const handleSetZoom = useCallback(
+    async (nextPercent) => {
+      if (!isElectronEnvironment()) return;
+      const api = window.documindDesktop;
+      if (typeof api?.setZoomFactor !== 'function') {
+        return;
+      }
+
+      const targetPercent = normalizeZoomPercent(nextPercent);
+      try {
+        const appliedFactor = await api.setZoomFactor(targetPercent / 100);
+        if (typeof appliedFactor !== 'number' || !Number.isFinite(appliedFactor)) {
+          return;
+        }
+        const appliedPercent = normalizeZoomPercent(
+          Math.round(appliedFactor * 100)
+        );
+        setSettings((prev) => ({ ...prev, zoomPercent: appliedPercent }));
+        flashZoomIndicator();
+      } catch {
+        // Do not display a fake zoom change if Electron failed to apply zoom
+      }
+    },
+    [flashZoomIndicator]
+  );
+
+  const handleZoomIn = useCallback(() => {
+    handleSetZoom(getNextZoomLevel(zoomPercent));
+  }, [zoomPercent, handleSetZoom]);
+
+  const handleZoomOut = useCallback(() => {
+    handleSetZoom(getPrevZoomLevel(zoomPercent));
+  }, [zoomPercent, handleSetZoom]);
+
+  const handleZoomReset = useCallback(() => {
+    handleSetZoom(DEFAULT_ZOOM_PERCENT);
+  }, [handleSetZoom]);
 
   const handleOpenAvatarManager = useCallback((anchorRect = null) => {
     setAvatarManagerState({
@@ -785,11 +921,29 @@ function WorkspaceShell() {
     }
   };
 
+  const uploadChatImages = async (imageFiles, chatId = null) => {
+    if (!Array.isArray(imageFiles) || imageFiles.length === 0) {
+      return [];
+    }
+    const formData = new FormData();
+    for (const file of imageFiles) {
+      formData.append('images', file);
+    }
+    if (chatId && !String(chatId).startsWith('temp-chat-')) {
+      formData.append('chatId', String(chatId));
+    }
+    const data = await apiFetch('/api/images/upload', {
+      method: 'POST',
+      body: formData,
+    });
+    return Array.isArray(data.images) ? data.images : [];
+  };
+
   const streamRagAnswer = async (
     question,
     historyForRequest,
     documentIds = [],
-    { signal, onDelta, onStatus } = {}
+    { imageIds = [], signal, onDelta, onStatus } = {}
   ) => {
     let accumulated = '';
     const doneEvent = await apiStreamNdjson('/api/ai/ask/stream', {
@@ -797,6 +951,7 @@ function WorkspaceShell() {
         question,
         history: historyForRequest,
         documentIds,
+        imageIds,
       },
       signal,
       onEvent: (evt) => {
@@ -851,6 +1006,7 @@ function WorkspaceShell() {
       name: item.name,
       size: item.size,
       kind: item.kind,
+      ...(item.previewUrl ? { previewUrl: item.previewUrl } : {}),
     }));
 
     const existingChatId = activeChatId;
@@ -902,12 +1058,17 @@ function WorkspaceShell() {
     let streamedText = '';
     let baseMessagesForStop = messagesWithUser;
     let activeDocumentIdsForStop = existingDocumentIds;
+    let activeImageIdsForStop = [];
+
+    const hasPendingImageUploads = attachments.some(
+      (item) => item.kind === 'image'
+    );
 
     setMessages(messagesWithUser);
     setIsAsking(true);
     setAskingHasDocs(existingDocumentIds.length > 0 || hasPendingDocUploads);
     setAskingStartedAt(Date.now());
-    setLoadingStage('preparing');
+    setLoadingStage(hasPendingImageUploads ? 'preparing_image' : 'preparing');
 
     // Clear composer input immediately once submission is accepted,
     // without waiting for the AI response to finish.
@@ -976,14 +1137,28 @@ function WorkspaceShell() {
       }
 
       let uploadedDocuments = [];
+      let uploadedImages = [];
 
-      if (attachments.length > 0) {
+      const docItems = attachments.filter((item) => item.kind !== 'image');
+      const imgItems = attachments.filter((item) => item.kind === 'image');
+
+      if (docItems.length > 0) {
         if (requestId === activeRequestIdRef.current) {
           setLoadingStage('uploading');
         }
         uploadedDocuments = await handleUploadDocuments(
-          attachments.map((item) => item.file),
+          docItems.map((item) => item.file),
           { skipPostUploadAction: true, throwOnError: true }
+        );
+      }
+
+      if (imgItems.length > 0) {
+        if (requestId === activeRequestIdRef.current) {
+          setLoadingStage('preparing_image');
+        }
+        uploadedImages = await uploadChatImages(
+          imgItems.map((item) => item.file),
+          persistedChatId
         );
       }
 
@@ -993,6 +1168,13 @@ function WorkspaceShell() {
           ...uploadedDocuments.map((doc) => doc.id),
         ]),
       ];
+
+      // Use newly uploaded images, or automatically reuse recent authorized images on follow-ups
+      const newImageIds = uploadedImages.map((img) => img.id);
+      const imageIds =
+        newImageIds.length > 0
+          ? newImageIds
+          : resolveFollowUpImageIds(trimmedText, messages);
 
       if (requestId === activeRequestIdRef.current) {
         setSelectedDocumentIds(documentIds);
@@ -1006,18 +1188,43 @@ function WorkspaceShell() {
         setAskingHasDocs(documentIds.length > 0);
       }
 
+      // Attach server-assigned imageIds back onto the user message metadata
+      let imgCursor = 0;
+      const hydratedAttachments = attachmentMeta.map((att) => {
+        if (att.kind === 'image' && uploadedImages[imgCursor]) {
+          const uploaded = uploadedImages[imgCursor++];
+          return {
+            name: att.name,
+            size: att.size,
+            kind: 'image',
+            imageId: uploaded.id,
+            mimeType: uploaded.mimeType,
+            width: uploaded.width,
+            height: uploaded.height,
+          };
+        }
+        return {
+          name: att.name,
+          size: att.size,
+          kind: att.kind,
+        };
+      });
+
       const userMessageScoped = {
         ...userMessage,
+        attachments: hydratedAttachments,
         documentIds,
+        imageIds,
       };
       const messagesWithScopedUser = [...messages, userMessageScoped];
       baseMessagesForStop = messagesWithScopedUser;
       activeDocumentIdsForStop = documentIds;
+      activeImageIdsForStop = imageIds;
 
       const chatWithDocuments = await updateChatInBackend(persistedChatId, {
         documentIds,
         documentName: resolvedDocName,
-        ...(uploadedDocuments.length > 0
+        ...(uploadedDocuments.length > 0 || uploadedImages.length > 0
           ? { messages: messagesWithScopedUser }
           : {}),
       });
@@ -1026,7 +1233,7 @@ function WorkspaceShell() {
         prev.map((c) => (c.id === persistedChatId ? chatWithDocuments : c))
       );
 
-      if (!trimmedText) {
+      if (!trimmedText && imageIds.length === 0) {
         if (requestId === activeRequestIdRef.current) {
           setMessages(messagesWithScopedUser);
         }
@@ -1034,7 +1241,13 @@ function WorkspaceShell() {
       }
 
       if (requestId === activeRequestIdRef.current) {
-        setLoadingStage(documentIds.length > 0 ? 'searching' : 'thinking');
+        setLoadingStage(
+          imageIds.length > 0
+            ? 'analyzing_image'
+            : documentIds.length > 0
+              ? 'searching'
+              : 'thinking'
+        );
       }
 
       streamedAssistantId = `msg-assistant-${Date.now()}`;
@@ -1043,6 +1256,7 @@ function WorkspaceShell() {
         historyForRequest,
         documentIds,
         {
+          imageIds,
           signal: askController.signal,
           onStatus: (stage) => {
             if (requestId === activeRequestIdRef.current) {
@@ -1063,6 +1277,7 @@ function WorkspaceShell() {
                 versions: [accumulated],
                 activeVersionIndex: 0,
                 documentIds,
+                imageIds,
                 userMessageId: userMessage.id,
                 isStreaming: true,
                 timestamp: 'Just now',
@@ -1093,6 +1308,7 @@ function WorkspaceShell() {
         versions: [finalAnswer],
         activeVersionIndex: 0,
         documentIds,
+        imageIds,
         userMessageId: userMessage.id,
         timestamp: 'Just now',
       };
@@ -1132,6 +1348,7 @@ function WorkspaceShell() {
             versions: [partial],
             activeVersionIndex: 0,
             documentIds: activeDocumentIdsForStop,
+            imageIds: activeImageIdsForStop,
             userMessageId: userMessage.id,
             timestamp: 'Just now',
           };
@@ -1504,12 +1721,18 @@ function WorkspaceShell() {
     setRegeneratingMessageId(assistantMsgId);
     setAssistantRegenerationError(assistantMsgId, '');
 
+    const resolvedImageIds = Array.isArray(targetAssistantMsg.imageIds)
+      ? targetAssistantMsg.imageIds.map((id) => String(id))
+      : Array.isArray(originalUserMsg.imageIds)
+        ? originalUserMsg.imageIds.map((id) => String(id))
+        : [];
+
     try {
       const result = await streamRagAnswer(
         questionText,
         priorHistory,
         resolvedDocIds,
-        { signal: controller.signal }
+        { imageIds: resolvedImageIds, signal: controller.signal }
       );
       const freshAnswer = (result.answer || '').trim();
 
@@ -1694,6 +1917,87 @@ function WorkspaceShell() {
 
   const pageTitle = ROUTE_TITLES[location.pathname] ?? '';
 
+  const handleCopyLatestResponse = useCallback(() => {
+    const latestAssistant = [...messagesRef.current]
+      .reverse()
+      .find(
+        (msg) =>
+          msg.role === 'assistant' && !msg.isError && !msg.isStreaming
+      );
+    if (!latestAssistant) return;
+    const { displayedContent } = getMessageVersionInfo(latestAssistant);
+    const cleanText = getCleanResponseText(displayedContent);
+    if (!cleanText.trim()) return;
+    navigator.clipboard?.writeText?.(cleanText)?.catch?.(() => {});
+  }, []);
+
+  const handleRetryLatestResponse = useCallback(() => {
+    if (isAsking || regeneratingMessageId) return;
+    const latestAssistant = [...messagesRef.current]
+      .reverse()
+      .find(
+        (msg) =>
+          msg.role === 'assistant' && !msg.isError && !msg.isStreaming
+      );
+    if (!latestAssistant) return;
+    handleRegenerateMessage(latestAssistant.id);
+  }, [isAsking, regeneratingMessageId]);
+
+  useKeyboardShortcuts({
+    enabled: settings.shortcutsEnabled !== false,
+    handlers: {
+      onNewChat: () => {
+        handleNewChat();
+        navigate('/');
+        requestAnimationFrame(() => homeActionsRef.current?.focusInput?.());
+      },
+      onToggleSidebar: () => setIsSidebarOpen((prev) => !prev),
+      onOpenSearch: () => setIsSearchOpen(true),
+      onOpenSettings: () => navigate('/settings'),
+      onOpenShortcuts: () =>
+        navigate('/settings?section=shortcuts', {
+          state: { category: 'shortcuts', focusKey: Date.now() },
+        }),
+      onNavigateHome: () => navigate('/'),
+      onNavigateDocuments: () => navigate('/documents'),
+      onNavigateMaterials: () => navigate('/materials'),
+      onNavigateHistory: () => navigate('/history'),
+      onFocusInput: () => {
+        if (location.pathname !== '/') {
+          navigate('/');
+        }
+        requestAnimationFrame(() => homeActionsRef.current?.focusInput?.());
+      },
+      onCopyLatest: handleCopyLatestResponse,
+      onRetryLatest: handleRetryLatestResponse,
+      onStopGeneration: handleStopGenerating,
+      onScrollLatest: () => homeActionsRef.current?.scrollToLatest?.(),
+      onScrollFirst: () => homeActionsRef.current?.scrollToFirst?.(),
+      onUploadPdf: () => {
+        if (location.pathname !== '/') {
+          navigate('/');
+        }
+        requestAnimationFrame(() =>
+          homeActionsRef.current?.openDocumentPicker?.()
+        );
+      },
+      onOpenLibrary: () => {
+        if (location.pathname !== '/') {
+          navigate('/');
+        }
+        requestAnimationFrame(() =>
+          homeActionsRef.current?.openLibraryMenu?.()
+        );
+      },
+      onZoomIn: handleZoomIn,
+      onZoomOut: handleZoomOut,
+      onZoomReset: handleZoomReset,
+      onToggleFullscreen: () => {
+        window.documindDesktop?.toggleFullscreen?.()?.catch?.(() => {});
+      },
+    },
+  });
+
   return (
     <div
       className={`app-shell ${
@@ -1741,6 +2045,7 @@ function WorkspaceShell() {
                   onRegenerateMessage={handleRegenerateMessage}
                   onSwitchMessageVersion={handleSwitchMessageVersion}
                   onStopGenerating={handleStopGenerating}
+                  homeActionsRef={homeActionsRef}
                   activeChatId={activeChatId}
                   isAsking={isAsking}
                   askingHasDocs={askingHasDocs}
@@ -1820,6 +2125,10 @@ function WorkspaceShell() {
                     setActiveDoc(null);
                   }}
                   onOpenAvatarManager={handleOpenAvatarManager}
+                  zoomPercent={zoomPercent}
+                  onZoomIn={handleZoomIn}
+                  onZoomOut={handleZoomOut}
+                  onZoomReset={handleZoomReset}
                 />
               }
             />
@@ -1840,6 +2149,27 @@ function WorkspaceShell() {
         anchorRect={avatarManagerState.anchorRect}
         onClose={handleCloseAvatarManager}
       />
+
+      <ChatSearchModal
+        isOpen={isSearchOpen}
+        chats={chats}
+        onSelectChat={handleSelectChat}
+        onNewChat={() => {
+          handleNewChat();
+          navigate('/');
+        }}
+        onClose={() => setIsSearchOpen(false)}
+      />
+
+      {isElectronEnvironment() && (
+        <ZoomIndicator
+          visible={zoomIndicatorVisible}
+          zoomPercent={zoomPercent}
+          onZoomIn={handleZoomIn}
+          onZoomOut={handleZoomOut}
+          onZoomReset={handleZoomReset}
+        />
+      )}
     </div>
   );
 }
