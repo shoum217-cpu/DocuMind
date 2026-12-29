@@ -23,8 +23,10 @@
   position: sticky;
   top: 0;
   overflow: hidden;
-  transition: width var(--transition-sidebar), transform var(--transition-sidebar),
-    border-color var(--transition-sidebar);
+  will-change: width;
+  transition: width 280ms cubic-bezier(0.4, 0, 0.2, 1),
+    transform 280ms cubic-bezier(0.4, 0, 0.2, 1),
+    border-color 280ms cubic-bezier(0.4, 0, 0.2, 1);
   z-index: 40;
 }
 
@@ -38,6 +40,7 @@
   top: 0;
   bottom: 0;
   width: var(--sidebar-width);
+  will-change: transform;
   transform: translateX(0);
 }
 
@@ -48,8 +51,9 @@
   pointer-events: none;
 }
 
+/* Keep inner content at stable width during collapse/expand to prevent text wrapping & jitter */
 .sidebar__inner {
-  width: 100%;
+  width: var(--sidebar-width);
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -96,15 +100,16 @@
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
-  max-width: 150px;
   opacity: 1;
-  transition: opacity 200ms var(--ease-standard),
-    max-width var(--transition-sidebar);
+  transform: translateX(0);
+  transition: opacity 150ms cubic-bezier(0.4, 0, 0.2, 1),
+    transform 150ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .sidebar--collapsed:not(.sidebar--mobile) .sidebar__brand-name {
   opacity: 0;
-  max-width: 0;
+  transform: translateX(-6px);
+  pointer-events: none;
 }
 
 .sidebar__toggle-btn {
@@ -118,8 +123,10 @@
   color: var(--text-secondary);
   overflow: hidden;
   opacity: 1;
+  visibility: visible;
   flex-shrink: 0;
-  transition: width var(--transition-sidebar), opacity 180ms var(--ease-standard),
+  transition: opacity 150ms cubic-bezier(0.4, 0, 0.2, 1),
+    visibility 150ms cubic-bezier(0.4, 0, 0.2, 1),
     background-color var(--transition-fast), color var(--transition-fast),
     transform var(--transition-fast);
 }
@@ -142,8 +149,8 @@
 }
 
 .sidebar--collapsed:not(.sidebar--mobile) .sidebar__toggle-btn {
-  width: 0;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
 }
 
@@ -153,6 +160,10 @@
   overflow-y: auto;
   overflow-x: hidden;
   padding-top: 6px;
+}
+
+.sidebar--collapsed:not(.sidebar--mobile) .sidebar__nav {
+  overflow-y: hidden;
 }
 
 .sidebar__list {
@@ -210,15 +221,16 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 170px;
   opacity: 1;
-  transition: opacity 200ms var(--ease-standard),
-    max-width var(--transition-sidebar);
+  transform: translateX(0);
+  transition: opacity 150ms cubic-bezier(0.4, 0, 0.2, 1),
+    transform 150ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .sidebar--collapsed:not(.sidebar--mobile) .sidebar__label {
   opacity: 0;
-  max-width: 0;
+  transform: translateX(-6px);
+  pointer-events: none;
 }
 
 .sidebar__badge {
@@ -230,17 +242,13 @@
   border-radius: 999px;
   white-space: nowrap;
   overflow: hidden;
-  max-width: 40px;
   opacity: 1;
-  transition: opacity 180ms var(--ease-standard),
-    max-width var(--transition-sidebar), padding var(--transition-sidebar);
+  transition: opacity 150ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .sidebar--collapsed:not(.sidebar--mobile) .sidebar__badge {
   opacity: 0;
-  max-width: 0;
-  padding-left: 0;
-  padding-right: 0;
+  pointer-events: none;
 }
 
 /* Recents conversations subsection below Chat History */
@@ -252,22 +260,19 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  max-height: 560px;
   opacity: 1;
+  visibility: visible;
+  transform: translateX(0);
   overflow: hidden;
-  transition: opacity 180ms var(--ease-standard),
-    max-height var(--transition-sidebar),
-    margin var(--transition-sidebar),
-    padding var(--transition-sidebar);
+  transition: opacity 150ms cubic-bezier(0.4, 0, 0.2, 1),
+    visibility 150ms cubic-bezier(0.4, 0, 0.2, 1),
+    transform 150ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .sidebar--collapsed:not(.sidebar--mobile) .sidebar__recents {
   opacity: 0;
-  max-height: 0;
-  margin: 0;
-  padding-top: 0;
-  padding-bottom: 0;
-  border-left-color: transparent;
+  visibility: hidden;
+  transform: translateX(-8px);
   pointer-events: none;
 }
 
@@ -558,4 +563,16 @@
 :root[data-reduced-motion='true'] .sidebar__toggle-btn:hover .sidebar__toggle-icon,
 :root[data-reduced-motion='true'] .sidebar__toggle-btn:active {
   transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar,
+  .sidebar-backdrop,
+  .sidebar__brand-name,
+  .sidebar__toggle-btn,
+  .sidebar__label,
+  .sidebar__badge,
+  .sidebar__recents {
+    transition: none;
+  }
 }

@@ -7,30 +7,39 @@ import {
   X,
   Paperclip,
   Check,
+  Square,
 } from 'lucide-react';
 import './AskInputBox.css';
 
 // Structured upload options so extra document formats (e.g. .docx, .txt, .md) can be added easily later.
 const UPLOAD_OPTIONS = [
   {
-    id: 'images',
-    label: 'Upload Images',
-    hint: 'PNG, JPG, JPEG',
-    accept: '.png,.jpg,.jpeg,image/png,image/jpeg',
-    kind: 'image',
-    icon: ImageIcon,
-  },
-  {
     id: 'documents',
-    label: 'Upload Documents',
+    label: 'Upload document',
     hint: 'PDF files',
     accept: '.pdf,application/pdf',
     kind: 'document',
     icon: FileText,
   },
+  {
+    id: 'images',
+    label: 'Upload image',
+    hint: 'PNG, JPG, JPEG, WEBP',
+    accept: '.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp',
+    kind: 'image',
+    icon: ImageIcon,
+  },
 ];
 
 const MAX_TEXTAREA_HEIGHT = 180;
+const MAX_IMAGES_PER_MESSAGE = 4;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+const SUPPORTED_IMAGE_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+]);
+const SUPPORTED_IMAGE_EXT = /\.(png|jpe?g|webp)$/i;
 
 function formatFileSize(bytes) {
   if (bytes < 1024) return `${bytes} B`;
@@ -45,14 +54,20 @@ export default function AskInputBox({
   inputRef: externalRef,
   composerRef,
   isSubmitting = false,
+  canStop = false,
+  onStop,
   availableDocuments = [],
   selectedDocuments = [],
   onSelectExistingDocument,
   onRemoveSelectedDocument,
+  onLocalAttachmentsChange,
+  onPreviewImage,
   showLibraryInMenu = true,
 }) {
   const [attachments, setAttachments] = useState([]);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [isDragActive, setIsDragActive] = useState(false);
+  const [attachError, setAttachError] = useState('');
 
   const internalTextareaRef = useRef(null);
   const textareaRef = externalRef || internalTextareaRef;
@@ -100,6 +115,11 @@ export default function AskInputBox({
     };
   }, [isMenuOpen]);
 
+  // Notify parent whenever local un-uploaded attachments change
+  useEffect(() => {
+    onLocalAttachmentsChange?.(attachments);
+  }, [attachments, onLocalAttachmentsChange]);
+
   // Revoke any remaining object URLs on unmount
   useEffect(() => {
     return () => {
@@ -139,13 +159,20 @@ export default function AskInputBox({
         text: promptText,
         attachments: currentAttachments,
         studyAction,
+        onAccepted: () => {
+          clearLocalAttachments();
+          onChange('');
+        },
       });
-
-      clearLocalAttachments();
-      onChange('');
     },
     focus: () => {
       textareaRef.current?.focus();
+    },
+    openDocumentPicker: () => {
+      handleOpenFilePicker('documents');
+    },
+    openLibraryMenu: () => {
+      setIsMenuOpen(true);
     },
   }));
 
@@ -158,26 +185,116 @@ export default function AskInputBox({
     }
   };
 
-  const handleFileChange = (option, event) => {
-    const selectedFiles = Array.from(event.target.files || []);
-    if (selectedFiles.length === 0) return;
+  const addIncomingFiles = (fileList, forcedKind = null) => {
+    const incoming = Array.from(fileList || []);
+    if (incoming.length === 0) return;
 
-    const nextItems = selectedFiles.map((file) => {
+    setAttachError('');
+    const currentImageCount = attachmentsRef.current.filter(
+      (item) => item.kind === 'image'
+    ).length;
+
+    let addedImages = 0;
+    const acceptedItems = [];
+    let errorMessage = '';
+
+    for (const file of incoming) {
       const isImage =
-        option.kind === 'image' || file.type.startsWith('image/');
-      return {
-        id: `${file.name}-${file.size}-${Date.now()}-${Math.random()
-          .toString(36)
-          .slice(2, 7)}`,
-        file,
-        name: file.name,
-        size: formatFileSize(file.size),
-        kind: isImage ? 'image' : 'document',
-        previewUrl: isImage ? URL.createObjectURL(file) : null,
-      };
-    });
+        forcedKind === 'image' ||
+        file.type.startsWith('image/') ||
+        SUPPORTED_IMAGE_EXT.test(file.name || '');
 
-    setAttachments((prev) => [...prev, ...nextItems]);
+      if (isImage) {
+        if (
+          !SUPPORTED_IMAGE_TYPES.has(file.type) &&
+          !SUPPORTED_IMAGE_EXT.test(file.name || '')
+        ) {
+          errorMessage = 'Unsupported image format. Use PNG, JPG, JPEG, or WEBP.';
+          continue;
+        }
+        if (file.size > MAX_IMAGE_BYTES) {
+          errorMessage = `"${file.name || 'Image'}" exceeds the 10 MB limit.`;
+          continue;
+        }
+        if (currentImageCount + addedImages >= MAX_IMAGES_PER_MESSAGE) {
+          errorMessage = `You can attach up to ${MAX_IMAGES_PER_MESSAGE} images per message.`;
+          continue;
+        }
+        addedImages += 1;
+        const safeName =
+          file.name && file.name.trim()
+            ? file.name
+            : `screenshot-${Date.now()}-${addedImages}.png`;
+        acceptedItems.push({
+          id: `${safeName}-${file.size}-${Date.now()}-${Math.random()
+            .toString(36)
+            .slice(2, 7)}`,
+          file,
+          name: safeName,
+          size: formatFileSize(file.size),
+          kind: 'image',
+          previewUrl: URL.createObjectURL(file),
+        });
+      } else {
+        acceptedItems.push({
+          id: `${file.name}-${file.size}-${Date.now()}-${Math.random()
+            .toString(36)
+            .slice(2, 7)}`,
+          file,
+          name: file.name,
+          size: formatFileSize(file.size),
+          kind: 'document',
+          previewUrl: null,
+        });
+      }
+    }
+
+    if (errorMessage) {
+      setAttachError(errorMessage);
+    }
+
+    if (acceptedItems.length > 0) {
+      setAttachments((prev) => [...prev, ...acceptedItems]);
+    }
+  };
+
+  const handleFileChange = (option, event) => {
+    addIncomingFiles(event.target.files, option.kind);
+  };
+
+  const handlePaste = (event) => {
+    const clipboardItems = Array.from(event.clipboardData?.items || []);
+    const imageFiles = clipboardItems
+      .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+      .map((item) => item.getAsFile())
+      .filter(Boolean);
+
+    if (imageFiles.length > 0) {
+      event.preventDefault();
+      addIncomingFiles(imageFiles, 'image');
+    }
+  };
+
+  const handleDragOver = (event) => {
+    if (event.dataTransfer?.types?.includes('Files')) {
+      event.preventDefault();
+      setIsDragActive(true);
+    }
+  };
+
+  const handleDragLeave = (event) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) {
+      setIsDragActive(false);
+    }
+  };
+
+  const handleDrop = (event) => {
+    event.preventDefault();
+    setIsDragActive(false);
+    const droppedFiles = Array.from(event.dataTransfer?.files || []);
+    if (droppedFiles.length > 0) {
+      addIncomingFiles(droppedFiles);
+    }
   };
 
   const handleRemoveAttachment = (id) => {
@@ -195,6 +312,26 @@ export default function AskInputBox({
     setIsMenuOpen(false);
   };
 
+  const localDocCount = attachments.filter(
+    (item) => item.kind !== 'image'
+  ).length;
+  const localImgCount = attachments.filter(
+    (item) => item.kind === 'image'
+  ).length;
+  const activeDocumentCount = selectedDocuments.length + localDocCount;
+  const dynamicPlaceholder =
+    localImgCount > 0 && activeDocumentCount > 0
+      ? 'Ask about your attachments...'
+      : localImgCount === 1
+        ? 'Ask anything about this image...'
+        : localImgCount > 1
+          ? 'Ask anything about these images...'
+          : activeDocumentCount === 0
+            ? 'Ask DocuMind anything...'
+            : activeDocumentCount === 1
+              ? 'Ask anything about this document...'
+              : 'Ask anything about your documents...';
+
   const totalAttachedCount = selectedDocuments.length + attachments.length;
   const canSend =
     (value.trim().length > 0 || attachments.length > 0) && !isSubmitting;
@@ -210,13 +347,17 @@ export default function AskInputBox({
         kind,
         file,
       })),
+      onAccepted: () => {
+        clearLocalAttachments();
+        onChange('');
+      },
     });
-
-    clearLocalAttachments();
-    onChange('');
   };
 
   const handleKeyDown = (event) => {
+    if (event.nativeEvent?.isComposing || event.keyCode === 229) {
+      return;
+    }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       handleSend();
@@ -224,7 +365,26 @@ export default function AskInputBox({
   };
 
   return (
-    <div className="ask-box">
+    <div
+      className={`ask-box ${isDragActive ? 'is-drag-active' : ''}`}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {attachError && (
+        <div className="ask-box__error" role="alert">
+          <span>{attachError}</span>
+          <button
+            type="button"
+            className="ask-box__error-dismiss"
+            onClick={() => setAttachError('')}
+            aria-label="Dismiss attachment error"
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
+
       {totalAttachedCount > 0 && (
         <div className="ask-box__attachments" aria-label="Attached files">
           {selectedDocuments.map((doc) => (
@@ -269,11 +429,21 @@ export default function AskInputBox({
               }`}
             >
               {item.kind === 'image' && item.previewUrl ? (
-                <img
-                  src={item.previewUrl}
-                  alt={item.name}
-                  className="ask-box__thumb"
-                />
+                <button
+                  type="button"
+                  className="ask-box__thumb-btn"
+                  onClick={() =>
+                    onPreviewImage?.({ src: item.previewUrl, name: item.name })
+                  }
+                  aria-label={`Preview ${item.name}`}
+                  title="Click to enlarge"
+                >
+                  <img
+                    src={item.previewUrl}
+                    alt={item.name}
+                    className="ask-box__thumb"
+                  />
+                </button>
               ) : (
                 <span className="ask-box__file-icon" aria-hidden="true">
                   <FileText size={15} />
@@ -308,8 +478,9 @@ export default function AskInputBox({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Ask anything about your study material..."
-          aria-label="Ask anything about your study material"
+          onPaste={handlePaste}
+          placeholder={dynamicPlaceholder}
+          aria-label={dynamicPlaceholder}
           className="ask-box__textarea"
         />
       </div>
@@ -323,7 +494,7 @@ export default function AskInputBox({
             aria-label="Add study files"
             aria-expanded={isMenuOpen}
             aria-haspopup="menu"
-            title="Attach images or documents"
+            title="Attach images or documents (Ctrl+O)"
           >
             <Plus size={18} />
           </button>
@@ -423,17 +594,31 @@ export default function AskInputBox({
         </div>
 
         <div className="ask-box__right-actions">
-          <span className="ask-box__hint">Enter to send</span>
-          <button
-            type="button"
-            className="ask-box__send-btn"
-            onClick={handleSend}
-            disabled={!canSend}
-            aria-label="Send study prompt"
-            title="Send"
-          >
-            <ArrowUp size={17} strokeWidth={2.2} />
-          </button>
+          <span className="ask-box__hint">
+            {canStop ? 'Generating...' : 'Enter to send'}
+          </span>
+          {canStop && onStop ? (
+            <button
+              type="button"
+              className="ask-box__stop-btn"
+              onClick={onStop}
+              aria-label="Stop generating"
+              title="Stop generating (Ctrl+Shift+X)"
+            >
+              <Square size={12} fill="currentColor" strokeWidth={1.5} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="ask-box__send-btn"
+              onClick={handleSend}
+              disabled={!canSend}
+              aria-label="Send study prompt"
+              title="Send"
+            >
+              <ArrowUp size={17} strokeWidth={2.2} />
+            </button>
+          )}
         </div>
       </div>
     </div>

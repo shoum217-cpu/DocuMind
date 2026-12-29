@@ -1,0 +1,96 @@
+.zoom-indicator {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 95;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 999px;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  box-shadow: var(--shadow-menu);
+  color: var(--text-primary);
+  pointer-events: auto;
+  animation: zoom-indicator-in 160ms var(--ease-standard);
+}
+
+@keyframes zoom-indicator-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -6px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.zoom-indicator__btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 140ms var(--ease-standard),
+    color 140ms var(--ease-standard);
+}
+
+.zoom-indicator__btn:hover:not(:disabled) {
+  background-color: var(--accent-soft);
+  color: var(--accent);
+}
+
+.zoom-indicator__btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.zoom-indicator__value {
+  min-width: 44px;
+  text-align: center;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  user-select: none;
+}
+
+.zoom-indicator__divider {
+  width: 1px;
+  height: 16px;
+  background-color: var(--border-subtle);
+  margin: 0 2px;
+}
+
+.zoom-indicator__reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition: background-color 140ms var(--ease-standard),
+    color 140ms var(--ease-standard);
+}
+
+.zoom-indicator__reset:hover {
+  background-color: var(--accent-soft);
+  color: var(--accent);
+}
+
+:root[data-reduced-motion='true'] .zoom-indicator {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zoom-indicator {
+    animation: none;
+  }
+}

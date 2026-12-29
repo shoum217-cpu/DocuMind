@@ -10,7 +10,20 @@ import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
 import DocumentModal from './components/DocumentModal';
 import AvatarManager from './components/profile/AvatarActions';
-import { getMessageVersionInfo } from './components/chat/MessageActions';
+import ZoomIndicator from './components/ZoomIndicator';
+import ChatSearchModal from './components/ChatSearchModal';
+import {
+  getCleanResponseText,
+  getMessageVersionInfo,
+} from './components/chat/MessageActions';
+import useKeyboardShortcuts from './hooks/useKeyboardShortcuts';
+import {
+  DEFAULT_ZOOM_PERCENT,
+  getNextZoomLevel,
+  getPrevZoomLevel,
+  isElectronEnvironment,
+  normalizeZoomPercent,
+} from './config/keyboardShortcuts';
 import HomePage from './pages/HomePage';
 import DocumentsPage from './pages/DocumentsPage';
 import PinnedPage from './pages/PinnedPage';
@@ -25,7 +38,7 @@ import {
 import Login from './pages/Login';
 import Signup from './pages/Signup';
 import { useAuth } from './context/AuthContext';
-import { apiFetch } from './services/api';
+import { apiFetch, apiStreamNdjson } from './services/api';
 import {
   DEFAULT_SETTINGS,
   SETTINGS_STORAGE_KEY,
@@ -157,27 +170,63 @@ function toPersistableMessages(msgs) {
         versions,
         activeVersionIndex,
         documentIds,
+        imageIds,
         userMessageId,
-      }) => ({
-        id,
-        role,
-        content: content || '',
-        ...(attachments && attachments.length > 0 ? { attachments } : {}),
-        timestamp: timestamp || 'Just now',
-        ...(Array.isArray(versions) && versions.length > 0
-          ? {
-              versions,
-              activeVersionIndex: Number.isInteger(activeVersionIndex)
-                ? activeVersionIndex
-                : versions.length - 1,
-            }
-          : {}),
-        ...(Array.isArray(documentIds)
-          ? { documentIds: documentIds.map((docId) => String(docId)) }
-          : {}),
-        ...(userMessageId ? { userMessageId } : {}),
-      })
+      }) => {
+        const cleanAttachments = Array.isArray(attachments)
+          ? attachments.map(({ name, size, kind, imageId, mimeType, width, height }) => ({
+              name,
+              size: size || '',
+              kind: kind || 'document',
+              ...(imageId ? { imageId: String(imageId) } : {}),
+              ...(mimeType ? { mimeType } : {}),
+              ...(typeof width === 'number' ? { width } : {}),
+              ...(typeof height === 'number' ? { height } : {}),
+            }))
+          : undefined;
+
+        return {
+          id,
+          role,
+          content: content || '',
+          ...(cleanAttachments && cleanAttachments.length > 0
+            ? { attachments: cleanAttachments }
+            : {}),
+          timestamp: timestamp || 'Just now',
+          ...(Array.isArray(versions) && versions.length > 0
+            ? {
+                versions,
+                activeVersionIndex: Number.isInteger(activeVersionIndex)
+                  ? activeVersionIndex
+                  : versions.length - 1,
+              }
+            : {}),
+          ...(Array.isArray(documentIds)
+            ? { documentIds: documentIds.map((docId) => String(docId)) }
+            : {}),
+          ...(Array.isArray(imageIds)
+            ? { imageIds: imageIds.map((imgId) => String(imgId)) }
+            : {}),
+          ...(userMessageId ? { userMessageId } : {}),
+        };
+      }
     );
+}
+
+const IMAGE_FOLLOW_UP_PATTERN =
+  /\b(?:(?:this|the|that|above|previous|attached|uploaded)\s+(?:image|screenshot|photo|picture|diagram|chart|graph|code|question|problem|equation|formula|table|flowchart)|second\s+step|first\s+step|third\s+step|last\s+step|that\s+formula|question\s+(?:number\s+)?\d+|q\s*\d+|wrong\s+with\s+this\s+code|explain\s+the\s+diagram|from\s+the\s+(?:image|screenshot|photo))\b/i;
+
+function resolveFollowUpImageIds(text, currentMessages) {
+  if (!text || !IMAGE_FOLLOW_UP_PATTERN.test(text)) {
+    return [];
+  }
+  const latestImageMsg = [...currentMessages]
+    .reverse()
+    .find(
+      (msg) =>
+        Array.isArray(msg.imageIds) && msg.imageIds.length > 0
+    );
+  return latestImageMsg ? latestImageMsg.imageIds.map((id) => String(id)) : [];
 }
 
 function getUserSettingsKey(userId) {
@@ -241,6 +290,7 @@ function WorkspaceShell() {
   const [activeChatId, setActiveChatId] = useState(null);
   const [selectedDocumentIds, setSelectedDocumentIds] = useState([]);
   const [isAsking, setIsAsking] = useState(false);
+  const [askingHasDocs, setAskingHasDocs] = useState(false);
   const [regeneratingMessageId, setRegeneratingMessageId] = useState(null);
   const [loadingStage, setLoadingStage] = useState(null);
   const [askingStartedAt, setAskingStartedAt] = useState(null);
@@ -252,6 +302,7 @@ function WorkspaceShell() {
     model: null,
   });
   const activeRequestIdRef = useRef(0);
+  const askAbortRef = useRef(null);
   const regenRequestIdRef = useRef(0);
   const regenAbortRef = useRef(null);
   const activeChatIdRef = useRef(null);
@@ -274,10 +325,97 @@ function WorkspaceShell() {
   );
   const [draftPrompt, setDraftPrompt] = useState('');
   const [activeDoc, setActiveDoc] = useState(null);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [zoomIndicatorVisible, setZoomIndicatorVisible] = useState(false);
+  const zoomTimerRef = useRef(null);
+  const homeActionsRef = useRef(null);
   const [avatarManagerState, setAvatarManagerState] = useState({
     open: false,
     anchorRect: null,
   });
+
+  const zoomPercent = normalizeZoomPercent(
+    settings.zoomPercent ?? DEFAULT_ZOOM_PERCENT
+  );
+  const zoomAppliedOnBootRef = useRef(false);
+
+  // Restore persisted native Electron zoom level once per workspace mount
+  useEffect(() => {
+    if (!isElectronEnvironment() || zoomAppliedOnBootRef.current) return;
+    if (typeof window.documindDesktop?.setZoomFactor !== 'function') return;
+    zoomAppliedOnBootRef.current = true;
+
+    window.documindDesktop
+      .setZoomFactor(zoomPercent / 100)
+      .then((appliedFactor) => {
+        if (typeof appliedFactor === 'number' && Number.isFinite(appliedFactor)) {
+          const appliedPercent = normalizeZoomPercent(Math.round(appliedFactor * 100));
+          setSettings((prev) =>
+            prev.zoomPercent === appliedPercent
+              ? prev
+              : { ...prev, zoomPercent: appliedPercent }
+          );
+        }
+      })
+      .catch(() => {});
+  }, [zoomPercent]);
+
+  useEffect(() => {
+    return () => {
+      if (zoomTimerRef.current) {
+        clearTimeout(zoomTimerRef.current);
+      }
+    };
+  }, []);
+
+  const flashZoomIndicator = useCallback(() => {
+    setZoomIndicatorVisible(true);
+    if (zoomTimerRef.current) {
+      clearTimeout(zoomTimerRef.current);
+    }
+    zoomTimerRef.current = setTimeout(() => {
+      setZoomIndicatorVisible(false);
+      zoomTimerRef.current = null;
+    }, 1500);
+  }, []);
+
+  const handleSetZoom = useCallback(
+    async (nextPercent) => {
+      if (!isElectronEnvironment()) return;
+      const api = window.documindDesktop;
+      if (typeof api?.setZoomFactor !== 'function') {
+        return;
+      }
+
+      const targetPercent = normalizeZoomPercent(nextPercent);
+      try {
+        const appliedFactor = await api.setZoomFactor(targetPercent / 100);
+        if (typeof appliedFactor !== 'number' || !Number.isFinite(appliedFactor)) {
+          return;
+        }
+        const appliedPercent = normalizeZoomPercent(
+          Math.round(appliedFactor * 100)
+        );
+        setSettings((prev) => ({ ...prev, zoomPercent: appliedPercent }));
+        flashZoomIndicator();
+      } catch {
+        // Do not display a fake zoom change if Electron failed to apply zoom
+      }
+    },
+    [flashZoomIndicator]
+  );
+
+  const handleZoomIn = useCallback(() => {
+    handleSetZoom(getNextZoomLevel(zoomPercent));
+  }, [zoomPercent, handleSetZoom]);
+
+  const handleZoomOut = useCallback(() => {
+    handleSetZoom(getPrevZoomLevel(zoomPercent));
+  }, [zoomPercent, handleSetZoom]);
+
+  const handleZoomReset = useCallback(() => {
+    handleSetZoom(DEFAULT_ZOOM_PERCENT);
+  }, [handleSetZoom]);
 
   const handleOpenAvatarManager = useCallback((anchorRect = null) => {
     setAvatarManagerState({
@@ -506,8 +644,18 @@ function WorkspaceShell() {
 
   useEffect(() => {
     return () => {
+      askAbortRef.current?.abort();
       regenAbortRef.current?.abort();
     };
+  }, []);
+
+  const cancelActiveAsk = useCallback(() => {
+    activeRequestIdRef.current += 1;
+    askAbortRef.current?.abort();
+    askAbortRef.current = null;
+    setIsAsking(false);
+    setLoadingStage(null);
+    setAskingStartedAt(null);
   }, []);
 
   const cancelRegeneration = useCallback(() => {
@@ -517,8 +665,18 @@ function WorkspaceShell() {
     setRegeneratingMessageId(null);
   }, []);
 
+  const handleStopGenerating = useCallback(() => {
+    if (askAbortRef.current) {
+      askAbortRef.current.abort();
+      return;
+    }
+    if (regenAbortRef.current) {
+      regenAbortRef.current.abort();
+    }
+  }, []);
+
   const handleSignOut = () => {
-    activeRequestIdRef.current += 1;
+    cancelActiveAsk();
     cancelRegeneration();
     setActiveDoc(null);
     logout();
@@ -576,11 +734,8 @@ function WorkspaceShell() {
     setChats((prev) => prev.filter((chat) => chat.id !== chatId));
 
     if (activeChatIdRef.current === chatId) {
-      activeRequestIdRef.current += 1;
+      cancelActiveAsk();
       cancelRegeneration();
-      setIsAsking(false);
-      setLoadingStage(null);
-      setAskingStartedAt(null);
       setMessages([]);
       setActiveChatId(null);
       setSelectedDocumentIds([]);
@@ -766,32 +921,73 @@ function WorkspaceShell() {
     }
   };
 
-  const requestRagAnswer = async (
+  const uploadChatImages = async (imageFiles, chatId = null) => {
+    if (!Array.isArray(imageFiles) || imageFiles.length === 0) {
+      return [];
+    }
+    const formData = new FormData();
+    for (const file of imageFiles) {
+      formData.append('images', file);
+    }
+    if (chatId && !String(chatId).startsWith('temp-chat-')) {
+      formData.append('chatId', String(chatId));
+    }
+    const data = await apiFetch('/api/images/upload', {
+      method: 'POST',
+      body: formData,
+    });
+    return Array.isArray(data.images) ? data.images : [];
+  };
+
+  const streamRagAnswer = async (
     question,
     historyForRequest,
     documentIds = [],
-    signal
+    { imageIds = [], signal, onDelta, onStatus } = {}
   ) => {
-    const data = await apiFetch('/api/ai/ask', {
-      method: 'POST',
+    let accumulated = '';
+    const doneEvent = await apiStreamNdjson('/api/ai/ask/stream', {
       body: {
         question,
         history: historyForRequest,
         documentIds,
+        imageIds,
       },
-      ...(signal ? { signal } : {}),
+      signal,
+      onEvent: (evt) => {
+        if (evt.type === 'status') {
+          onStatus?.(evt.stage, evt.mode);
+        } else if (evt.type === 'delta' && typeof evt.content === 'string') {
+          accumulated += evt.content;
+          onDelta?.(evt.content, accumulated);
+        }
+      },
     });
 
-    return data.answer;
+    if (doneEvent && typeof doneEvent.answer === 'string') {
+      return {
+        answer: doneEvent.answer,
+        cancelled: Boolean(doneEvent.cancelled),
+        limited: Boolean(doneEvent.limited),
+        mode: doneEvent.mode,
+      };
+    }
+
+    return {
+      answer: accumulated.trim(),
+      cancelled: false,
+      limited: false,
+      mode: null,
+    };
   };
 
   const resolveDocumentLabel = (docIds, fallbackName) => {
-    if (fallbackName && fallbackName !== 'General Study Workspace') {
-      return fallbackName;
-    }
-    if (docIds.length > 0) {
+    if (Array.isArray(docIds) && docIds.length > 0) {
       const matched = documents.find((d) => d.id === docIds[0]);
       if (matched) return matched.name;
+      if (fallbackName && fallbackName !== 'General Study Workspace') {
+        return fallbackName;
+      }
     }
     return 'General Study Workspace';
   };
@@ -800,17 +996,19 @@ function WorkspaceShell() {
     text,
     attachments,
     studyAction = null,
+    onAccepted,
   }) => {
     const trimmedText = (text || '').trim();
-    if (!trimmedText && attachments.length === 0) return;
+    if (!trimmedText && attachments.length === 0) return false;
+    if (isAsking || regeneratingMessageId) return false;
 
     const attachmentMeta = attachments.map((item) => ({
       name: item.name,
       size: item.size,
       kind: item.kind,
+      ...(item.previewUrl ? { previewUrl: item.previewUrl } : {}),
     }));
 
-    const requestId = ++activeRequestIdRef.current;
     const existingChatId = activeChatId;
     const existingChat = chats.find((c) => c.id === existingChatId);
 
@@ -822,9 +1020,10 @@ function WorkspaceShell() {
       }))
       .filter((msg) => msg.content.trim().length > 0);
 
-    const existingDocumentIds = existingChat
-      ? existingChat.documentIds || []
-      : selectedDocumentIds;
+    const existingDocumentIds = [...selectedDocumentIds];
+    const hasPendingDocUploads = attachments.some(
+      (item) => item.kind !== 'image'
+    );
 
     const userMessage = {
       id: `msg-user-${Date.now()}`,
@@ -851,10 +1050,29 @@ function WorkspaceShell() {
         ? attachmentMeta[0].name
         : resolveDocumentLabel(existingDocumentIds, existingChat?.documentName);
 
+    const requestId = ++activeRequestIdRef.current;
+    askAbortRef.current?.abort();
+    const askController = new AbortController();
+    askAbortRef.current = askController;
+    let streamedAssistantId = null;
+    let streamedText = '';
+    let baseMessagesForStop = messagesWithUser;
+    let activeDocumentIdsForStop = existingDocumentIds;
+    let activeImageIdsForStop = [];
+
+    const hasPendingImageUploads = attachments.some(
+      (item) => item.kind === 'image'
+    );
+
     setMessages(messagesWithUser);
     setIsAsking(true);
+    setAskingHasDocs(existingDocumentIds.length > 0 || hasPendingDocUploads);
     setAskingStartedAt(Date.now());
-    setLoadingStage('preparing');
+    setLoadingStage(hasPendingImageUploads ? 'preparing_image' : 'preparing');
+
+    // Clear composer input immediately once submission is accepted,
+    // without waiting for the AI response to finish.
+    onAccepted?.();
 
     if (!existingChatId) {
       setActiveChatId(tempChatId);
@@ -919,14 +1137,28 @@ function WorkspaceShell() {
       }
 
       let uploadedDocuments = [];
+      let uploadedImages = [];
 
-      if (attachments.length > 0) {
+      const docItems = attachments.filter((item) => item.kind !== 'image');
+      const imgItems = attachments.filter((item) => item.kind === 'image');
+
+      if (docItems.length > 0) {
         if (requestId === activeRequestIdRef.current) {
           setLoadingStage('uploading');
         }
         uploadedDocuments = await handleUploadDocuments(
-          attachments.map((item) => item.file),
+          docItems.map((item) => item.file),
           { skipPostUploadAction: true, throwOnError: true }
+        );
+      }
+
+      if (imgItems.length > 0) {
+        if (requestId === activeRequestIdRef.current) {
+          setLoadingStage('preparing_image');
+        }
+        uploadedImages = await uploadChatImages(
+          imgItems.map((item) => item.file),
+          persistedChatId
         );
       }
 
@@ -937,6 +1169,13 @@ function WorkspaceShell() {
         ]),
       ];
 
+      // Use newly uploaded images, or automatically reuse recent authorized images on follow-ups
+      const newImageIds = uploadedImages.map((img) => img.id);
+      const imageIds =
+        newImageIds.length > 0
+          ? newImageIds
+          : resolveFollowUpImageIds(trimmedText, messages);
+
       if (requestId === activeRequestIdRef.current) {
         setSelectedDocumentIds(documentIds);
       }
@@ -945,16 +1184,47 @@ function WorkspaceShell() {
         uploadedDocuments[0]?.name ||
         resolveDocumentLabel(documentIds, existingChat?.documentName);
 
+      if (requestId === activeRequestIdRef.current) {
+        setAskingHasDocs(documentIds.length > 0);
+      }
+
+      // Attach server-assigned imageIds back onto the user message metadata
+      let imgCursor = 0;
+      const hydratedAttachments = attachmentMeta.map((att) => {
+        if (att.kind === 'image' && uploadedImages[imgCursor]) {
+          const uploaded = uploadedImages[imgCursor++];
+          return {
+            name: att.name,
+            size: att.size,
+            kind: 'image',
+            imageId: uploaded.id,
+            mimeType: uploaded.mimeType,
+            width: uploaded.width,
+            height: uploaded.height,
+          };
+        }
+        return {
+          name: att.name,
+          size: att.size,
+          kind: att.kind,
+        };
+      });
+
       const userMessageScoped = {
         ...userMessage,
+        attachments: hydratedAttachments,
         documentIds,
+        imageIds,
       };
       const messagesWithScopedUser = [...messages, userMessageScoped];
+      baseMessagesForStop = messagesWithScopedUser;
+      activeDocumentIdsForStop = documentIds;
+      activeImageIdsForStop = imageIds;
 
       const chatWithDocuments = await updateChatInBackend(persistedChatId, {
         documentIds,
         documentName: resolvedDocName,
-        ...(uploadedDocuments.length > 0
+        ...(uploadedDocuments.length > 0 || uploadedImages.length > 0
           ? { messages: messagesWithScopedUser }
           : {}),
       });
@@ -963,7 +1233,7 @@ function WorkspaceShell() {
         prev.map((c) => (c.id === persistedChatId ? chatWithDocuments : c))
       );
 
-      if (!trimmedText) {
+      if (!trimmedText && imageIds.length === 0) {
         if (requestId === activeRequestIdRef.current) {
           setMessages(messagesWithScopedUser);
         }
@@ -971,27 +1241,83 @@ function WorkspaceShell() {
       }
 
       if (requestId === activeRequestIdRef.current) {
-        setLoadingStage('requesting');
+        setLoadingStage(
+          imageIds.length > 0
+            ? 'analyzing_image'
+            : documentIds.length > 0
+              ? 'searching'
+              : 'thinking'
+        );
       }
 
-      const answer = await requestRagAnswer(
+      streamedAssistantId = `msg-assistant-${Date.now()}`;
+      const result = await streamRagAnswer(
         trimmedText,
         historyForRequest,
-        documentIds
+        documentIds,
+        {
+          imageIds,
+          signal: askController.signal,
+          onStatus: (stage) => {
+            if (requestId === activeRequestIdRef.current) {
+              setLoadingStage(stage);
+            }
+          },
+          onDelta: (_delta, accumulated) => {
+            streamedText = accumulated;
+            if (requestId !== activeRequestIdRef.current) return;
+            setMessages((prev) => {
+              const existingIdx = prev.findIndex(
+                (m) => m.id === streamedAssistantId
+              );
+              const liveMsg = {
+                id: streamedAssistantId,
+                role: 'assistant',
+                content: accumulated,
+                versions: [accumulated],
+                activeVersionIndex: 0,
+                documentIds,
+                imageIds,
+                userMessageId: userMessage.id,
+                isStreaming: true,
+                timestamp: 'Just now',
+              };
+              if (existingIdx >= 0) {
+                const copy = prev.slice();
+                copy[existingIdx] = liveMsg;
+                return copy;
+              }
+              return [...prev, liveMsg];
+            });
+          },
+        }
       );
 
+      const finalAnswer = (result.answer || streamedText).trim();
+      if (!finalAnswer) {
+        if (requestId === activeRequestIdRef.current) {
+          setMessages(messagesWithScopedUser);
+        }
+        return;
+      }
+
       const assistantMessage = {
-        id: `msg-assistant-${Date.now()}`,
+        id: streamedAssistantId,
         role: 'assistant',
-        content: answer,
-        versions: [answer],
+        content: finalAnswer,
+        versions: [finalAnswer],
         activeVersionIndex: 0,
         documentIds,
+        imageIds,
         userMessageId: userMessage.id,
         timestamp: 'Just now',
       };
 
       const completedMessages = [...messagesWithScopedUser, assistantMessage];
+
+      if (requestId === activeRequestIdRef.current) {
+        setMessages(completedMessages);
+      }
 
       const updatedChat = await updateChatInBackend(persistedChatId, {
         messages: completedMessages,
@@ -1001,21 +1327,53 @@ function WorkspaceShell() {
         prev.map((c) => (c.id === persistedChatId ? updatedChat : c))
       );
 
-      if (studyAction) {
+      if (studyAction && !result.cancelled) {
         await saveStudyMaterialIfNeeded({
           studyAction,
-          content: answer,
+          content: finalAnswer,
           documentIds,
           documentName: resolvedDocName,
           chatId: persistedChatId,
           sourceMessageId: userMessage.id,
         });
       }
-
-      if (requestId === activeRequestIdRef.current) {
-        setMessages(completedMessages);
-      }
     } catch (error) {
+      if (error?.name === 'AbortError' || askController.signal.aborted) {
+        const partial = streamedText.trim();
+        if (partial && streamedAssistantId) {
+          const partialMsg = {
+            id: streamedAssistantId,
+            role: 'assistant',
+            content: partial,
+            versions: [partial],
+            activeVersionIndex: 0,
+            documentIds: activeDocumentIdsForStop,
+            imageIds: activeImageIdsForStop,
+            userMessageId: userMessage.id,
+            timestamp: 'Just now',
+          };
+          const partialMessages = [...baseMessagesForStop, partialMsg];
+          if (requestId === activeRequestIdRef.current) {
+            setMessages(partialMessages);
+          }
+          if (persistedChatId) {
+            try {
+              const updatedChat = await updateChatInBackend(persistedChatId, {
+                messages: partialMessages,
+              });
+              setChats((prev) =>
+                prev.map((c) => (c.id === persistedChatId ? updatedChat : c))
+              );
+            } catch {
+              // Ignore persistence failure during cancellation
+            }
+          }
+        } else if (requestId === activeRequestIdRef.current) {
+          setMessages(baseMessagesForStop);
+        }
+        return;
+      }
+
       console.error('AI request error:', error);
 
       if (!persistedChatId) {
@@ -1046,6 +1404,7 @@ function WorkspaceShell() {
       }
     } finally {
       if (requestId === activeRequestIdRef.current) {
+        askAbortRef.current = null;
         setIsAsking(false);
         setLoadingStage(null);
         setAskingStartedAt(null);
@@ -1064,9 +1423,15 @@ function WorkspaceShell() {
 
     const baseMessages = messages.filter((msg) => msg.id !== errorMsgId);
     const requestId = ++activeRequestIdRef.current;
+    askAbortRef.current?.abort();
+    const askController = new AbortController();
+    askAbortRef.current = askController;
+    const streamedAssistantId = `msg-assistant-${Date.now()}`;
+    let streamedText = '';
+
     let targetChatId = activeChatId;
     const currentChat = chats.find((c) => c.id === targetChatId);
-    const retryDocumentIds = currentChat?.documentIds || selectedDocumentIds;
+    const retryDocumentIds = [...selectedDocumentIds];
     const retryDocName = resolveDocumentLabel(
       retryDocumentIds,
       currentChat?.documentName
@@ -1074,8 +1439,9 @@ function WorkspaceShell() {
 
     setMessages(baseMessages);
     setIsAsking(true);
+    setAskingHasDocs(retryDocumentIds.length > 0);
     setAskingStartedAt(Date.now());
-    setLoadingStage('requesting');
+    setLoadingStage(retryDocumentIds.length > 0 ? 'searching' : 'thinking');
 
     try {
       if (!targetChatId || String(targetChatId).startsWith('temp-chat-')) {
@@ -1092,22 +1458,67 @@ function WorkspaceShell() {
         }
       }
 
-      const answer = await requestRagAnswer(
+      const result = await streamRagAnswer(
         question,
         historyForRequest || [],
-        retryDocumentIds
+        retryDocumentIds,
+        {
+          signal: askController.signal,
+          onStatus: (stage) => {
+            if (requestId === activeRequestIdRef.current) {
+              setLoadingStage(stage);
+            }
+          },
+          onDelta: (_delta, accumulated) => {
+            streamedText = accumulated;
+            if (requestId !== activeRequestIdRef.current) return;
+            setMessages((prev) => {
+              const idx = prev.findIndex((m) => m.id === streamedAssistantId);
+              const liveMsg = {
+                id: streamedAssistantId,
+                role: 'assistant',
+                content: accumulated,
+                versions: [accumulated],
+                activeVersionIndex: 0,
+                documentIds: retryDocumentIds,
+                ...(sourceMessageId ? { userMessageId: sourceMessageId } : {}),
+                isStreaming: true,
+                timestamp: 'Just now',
+              };
+              if (idx >= 0) {
+                const copy = prev.slice();
+                copy[idx] = liveMsg;
+                return copy;
+              }
+              return [...prev, liveMsg];
+            });
+          },
+        }
       );
+
+      const finalAnswer = (result.answer || streamedText).trim();
+      if (!finalAnswer) {
+        if (requestId === activeRequestIdRef.current) {
+          setMessages(baseMessages);
+        }
+        return;
+      }
+
       const assistantMessage = {
-        id: `msg-assistant-${Date.now()}`,
+        id: streamedAssistantId,
         role: 'assistant',
-        content: answer,
-        versions: [answer],
+        content: finalAnswer,
+        versions: [finalAnswer],
         activeVersionIndex: 0,
         documentIds: retryDocumentIds,
         ...(sourceMessageId ? { userMessageId: sourceMessageId } : {}),
         timestamp: 'Just now',
       };
       const completedMessages = [...baseMessages, assistantMessage];
+
+      if (requestId === activeRequestIdRef.current) {
+        setMessages(completedMessages);
+      }
 
       const updatedChat = await updateChatInBackend(targetChatId, {
         messages: completedMessages,
@@ -1116,21 +1527,52 @@ function WorkspaceShell() {
         prev.map((c) => (c.id === targetChatId ? updatedChat : c))
       );
 
-      if (studyAction) {
+      if (studyAction && !result.cancelled) {
         await saveStudyMaterialIfNeeded({
           studyAction,
-          content: answer,
+          content: finalAnswer,
           documentIds: retryDocumentIds,
           documentName: retryDocName,
           chatId: targetChatId,
           sourceMessageId,
         });
       }
-
-      if (requestId === activeRequestIdRef.current) {
-        setMessages(completedMessages);
-      }
     } catch (error) {
+      if (error?.name === 'AbortError' || askController.signal.aborted) {
+        const partial = streamedText.trim();
+        if (partial) {
+          const partialMsg = {
+            id: streamedAssistantId,
+            role: 'assistant',
+            content: partial,
+            versions: [partial],
+            activeVersionIndex: 0,
+            documentIds: retryDocumentIds,
+            ...(sourceMessageId ? { userMessageId: sourceMessageId } : {}),
+            timestamp: 'Just now',
+          };
+          const partialMessages = [...baseMessages, partialMsg];
+          if (requestId === activeRequestIdRef.current) {
+            setMessages(partialMessages);
+          }
+          if (targetChatId) {
+            try {
+              const updatedChat = await updateChatInBackend(targetChatId, {
+                messages: partialMessages,
+              });
+              setChats((prev) =>
+                prev.map((c) => (c.id === targetChatId ? updatedChat : c))
+              );
+            } catch {
+              // Ignore persistence error during cancellation
+            }
+          }
+        } else if (requestId === activeRequestIdRef.current) {
+          setMessages(baseMessages);
+        }
+        return;
+      }
+
       console.error('AI retry error:', error);
       const errorMessage = {
         id: `msg-error-${Date.now()}`,
@@ -1150,6 +1592,7 @@ function WorkspaceShell() {
       }
     } finally {
       if (requestId === activeRequestIdRef.current) {
+        askAbortRef.current = null;
         setIsAsking(false);
         setLoadingStage(null);
         setAskingStartedAt(null);
@@ -1278,19 +1721,35 @@ function WorkspaceShell() {
     setRegeneratingMessageId(assistantMsgId);
     setAssistantRegenerationError(assistantMsgId, '');
 
+    const resolvedImageIds = Array.isArray(targetAssistantMsg.imageIds)
+      ? targetAssistantMsg.imageIds.map((id) => String(id))
+      : Array.isArray(originalUserMsg.imageIds)
+        ? originalUserMsg.imageIds.map((id) => String(id))
+        : [];
+
     try {
-      const freshAnswer = await requestRagAnswer(
+      const result = await streamRagAnswer(
         questionText,
         priorHistory,
         resolvedDocIds,
-        controller.signal
+        { imageIds: resolvedImageIds, signal: controller.signal }
       );
+      const freshAnswer = (result.answer || '').trim();
 
       if (
         controller.signal.aborted ||
+        result.cancelled ||
         requestEpoch !== regenRequestIdRef.current ||
         activeChatIdRef.current !== targetChatId
       ) {
+        return;
+      }
+
+      if (!freshAnswer) {
+        setAssistantRegenerationError(
+          assistantMsgId,
+          'The AI returned an empty response. Please try again.'
+        );
         return;
       }
 
@@ -1416,11 +1875,8 @@ function WorkspaceShell() {
     const targetChat = chats.find((c) => c.id === chatId);
     if (!targetChat) return;
 
-    activeRequestIdRef.current += 1;
+    cancelActiveAsk();
     cancelRegeneration();
-    setIsAsking(false);
-    setLoadingStage(null);
-    setAskingStartedAt(null);
     setActiveChatId(targetChat.id);
     setSelectedDocumentIds(
       Array.isArray(targetChat.documentIds) ? targetChat.documentIds : []
@@ -1430,11 +1886,8 @@ function WorkspaceShell() {
   };
 
   const handleNewChat = () => {
-    activeRequestIdRef.current += 1;
+    cancelActiveAsk();
     cancelRegeneration();
-    setIsAsking(false);
-    setLoadingStage(null);
-    setAskingStartedAt(null);
     setMessages([]);
     setActiveChatId(null);
     setSelectedDocumentIds([]);
@@ -1453,11 +1906,8 @@ function WorkspaceShell() {
   };
 
   const handleStudyWithDoc = (doc) => {
-    activeRequestIdRef.current += 1;
+    cancelActiveAsk();
     cancelRegeneration();
-    setIsAsking(false);
-    setLoadingStage(null);
-    setAskingStartedAt(null);
     setMessages([]);
     setActiveChatId(null);
     setSelectedDocumentIds([doc.id]);
@@ -1466,6 +1916,87 @@ function WorkspaceShell() {
   };
 
   const pageTitle = ROUTE_TITLES[location.pathname] ?? '';
+
+  const handleCopyLatestResponse = useCallback(() => {
+    const latestAssistant = [...messagesRef.current]
+      .reverse()
+      .find(
+        (msg) =>
+          msg.role === 'assistant' && !msg.isError && !msg.isStreaming
+      );
+    if (!latestAssistant) return;
+    const { displayedContent } = getMessageVersionInfo(latestAssistant);
+    const cleanText = getCleanResponseText(displayedContent);
+    if (!cleanText.trim()) return;
+    navigator.clipboard?.writeText?.(cleanText)?.catch?.(() => {});
+  }, []);
+
+  const handleRetryLatestResponse = useCallback(() => {
+    if (isAsking || regeneratingMessageId) return;
+    const latestAssistant = [...messagesRef.current]
+      .reverse()
+      .find(
+        (msg) =>
+          msg.role === 'assistant' && !msg.isError && !msg.isStreaming
+      );
+    if (!latestAssistant) return;
+    handleRegenerateMessage(latestAssistant.id);
+  }, [isAsking, regeneratingMessageId]);
+
+  useKeyboardShortcuts({
+    enabled: settings.shortcutsEnabled !== false,
+    handlers: {
+      onNewChat: () => {
+        handleNewChat();
+        navigate('/');
+        requestAnimationFrame(() => homeActionsRef.current?.focusInput?.());
+      },
+      onToggleSidebar: () => setIsSidebarOpen((prev) => !prev),
+      onOpenSearch: () => setIsSearchOpen(true),
+      onOpenSettings: () => navigate('/settings'),
+      onOpenShortcuts: () =>
+        navigate('/settings?section=shortcuts', {
+          state: { category: 'shortcuts', focusKey: Date.now() },
+        }),
+      onNavigateHome: () => navigate('/'),
+      onNavigateDocuments: () => navigate('/documents'),
+      onNavigateMaterials: () => navigate('/materials'),
+      onNavigateHistory: () => navigate('/history'),
+      onFocusInput: () => {
+        if (location.pathname !== '/') {
+          navigate('/');
+        }
+        requestAnimationFrame(() => homeActionsRef.current?.focusInput?.());
+      },
+      onCopyLatest: handleCopyLatestResponse,
+      onRetryLatest: handleRetryLatestResponse,
+      onStopGeneration: handleStopGenerating,
+      onScrollLatest: () => homeActionsRef.current?.scrollToLatest?.(),
+      onScrollFirst: () => homeActionsRef.current?.scrollToFirst?.(),
+      onUploadPdf: () => {
+        if (location.pathname !== '/') {
+          navigate('/');
+        }
+        requestAnimationFrame(() =>
+          homeActionsRef.current?.openDocumentPicker?.()
+        );
+      },
+      onOpenLibrary: () => {
+        if (location.pathname !== '/') {
+          navigate('/');
+        }
+        requestAnimationFrame(() =>
+          homeActionsRef.current?.openLibraryMenu?.()
+        );
+      },
+      onZoomIn: handleZoomIn,
+      onZoomOut: handleZoomOut,
+      onZoomReset: handleZoomReset,
+      onToggleFullscreen: () => {
+        window.documindDesktop?.toggleFullscreen?.()?.catch?.(() => {});
+      },
+    },
+  });
 
   return (
     <div
@@ -1513,8 +2044,11 @@ function WorkspaceShell() {
                   onRetryPrompt={handleRetryPrompt}
                   onRegenerateMessage={handleRegenerateMessage}
                   onSwitchMessageVersion={handleSwitchMessageVersion}
+                  onStopGenerating={handleStopGenerating}
+                  homeActionsRef={homeActionsRef}
                   activeChatId={activeChatId}
                   isAsking={isAsking}
+                  askingHasDocs={askingHasDocs}
                   regeneratingMessageId={regeneratingMessageId}
                   loadingStage={loadingStage}
                   askingStartedAt={askingStartedAt}
@@ -1591,6 +2125,10 @@ function WorkspaceShell() {
                     setActiveDoc(null);
                   }}
                   onOpenAvatarManager={handleOpenAvatarManager}
+                  zoomPercent={zoomPercent}
+                  onZoomIn={handleZoomIn}
+                  onZoomOut={handleZoomOut}
+                  onZoomReset={handleZoomReset}
                 />
               }
             />
@@ -1611,6 +2149,27 @@ function WorkspaceShell() {
         anchorRect={avatarManagerState.anchorRect}
         onClose={handleCloseAvatarManager}
       />
+
+      <ChatSearchModal
+        isOpen={isSearchOpen}
+        chats={chats}
+        onSelectChat={handleSelectChat}
+        onNewChat={() => {
+          handleNewChat();
+          navigate('/');
+        }}
+        onClose={() => setIsSearchOpen(false)}
+      />
+
+      {isElectronEnvironment() && (
+        <ZoomIndicator
+          visible={zoomIndicatorVisible}
+          zoomPercent={zoomPercent}
+          onZoomIn={handleZoomIn}
+          onZoomOut={handleZoomOut}
+          onZoomReset={handleZoomReset}
+        />
+      )}
     </div>
   );
 }

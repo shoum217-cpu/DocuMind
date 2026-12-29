@@ -233,7 +233,7 @@ export default function Sidebar({
               aria-expanded={isOpen}
               aria-hidden={isDesktopCollapsed}
               tabIndex={isDesktopCollapsed ? -1 : 0}
-              title="Collapse sidebar"
+              title="Collapse sidebar (Ctrl+B)"
             >
               {isMobile ? (
                 <X size={18} className="sidebar__toggle-icon" />

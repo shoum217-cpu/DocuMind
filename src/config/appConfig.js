@@ -35,6 +35,10 @@ export const DEFAULT_SETTINGS = {
 
   // Accessibility
   fontSize: 'medium', // 'small' | 'medium' | 'large'
+
+  // Keyboard Shortcuts & Zoom
+  shortcutsEnabled: true,
+  zoomPercent: 100,
 };
 
 export const PRIMARY_NAV_ITEMS = [

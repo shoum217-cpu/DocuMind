@@ -7,6 +7,7 @@ import {
   useState,
 } from 'react';
 import {
+  API_BASE_URL,
   apiFetch,
   configureApiAuth,
   isConnectionError,
@@ -248,7 +249,7 @@ export function AuthProvider({ children }) {
     setUser(session.user);
 
     try {
-      const response = await fetch('http://localhost:5000/api/documents', {
+      const response = await fetch(`${API_BASE_URL}/api/documents`, {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${session.token}`,

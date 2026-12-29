@@ -1,12 +1,39 @@
-require("dotenv").config();
+const SERVER_ENTRY_TIME_MS = Date.now();
+
+if (process.env.DOCUMIND_PACKAGED !== "true") {
+    require("dotenv").config();
+}
+const {
+    IS_PACKAGED,
+    DOCUMENTS_DIR,
+    ensureDataDirectories,
+    isStrictlyInsideDir,
+    resolveDocumentPath,
+    toStoredDocumentPath
+} = require("./config/paths");
+
+if (IS_PACKAGED) {
+    process.env.OLLAMA_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434";
+    process.env.LLM_MODEL = process.env.LLM_MODEL || "qwen3:4b-instruct-2507-q4_K_M";
+    process.env.EMBEDDING_MODEL = process.env.EMBEDDING_MODEL || "nomic-embed-text";
+    process.env.VISION_MODEL = process.env.VISION_MODEL || "qwen2.5vl:3b";
+    process.env.MONGO_URI = process.env.MONGO_URI || "mongodb://127.0.0.1:27017/DocuMind";
+    process.env.JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "30d";
+}
+
 if (!process.env.JWT_SECRET) {
-    throw new Error("JWT_SECRET is missing from .env");
+    throw new Error("JWT_SECRET is missing from configuration");
 }
 
 if (!process.env.JWT_EXPIRES_IN) {
     throw new Error("JWT_EXPIRES_IN is missing from .env");
 }
+
+ensureDataDirectories();
 const answerQuestion = require("./utils/answerQuestion");
+const { streamAnswerQuestion } = answerQuestion;
+const handleIdentityQuestion = require("./utils/handleIdentityQuestion");
+const preloadModel = require("./utils/preloadModel");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const User = require("./models/User");
@@ -25,7 +52,18 @@ const cors = require("cors");
 const connectDB = require("./config/db");
 const Document = require("./models/Document");
 const Chat = require("./models/Chat");
+const ChatImage = require("./models/ChatImage");
 const StudyMaterial = require("./models/StudyMaterial");
+const {
+    CHAT_IMAGES_DIR,
+    ALLOWED_MIME_TYPES: CHAT_IMAGE_MIME_TYPES,
+    MAX_IMAGES_PER_MESSAGE,
+    MAX_IMAGE_FILE_BYTES,
+    validateChatImageBuffer,
+    resolveChatImagePath,
+    generateChatImageFilename,
+    safeDeleteChatImageFiles
+} = require("./utils/chatImageStorage");
 const {
     AVATARS_DIR,
     ALLOWED_MIME_TYPES,
@@ -82,11 +120,69 @@ const collectMessageDocumentIds = (messages) => {
     return ids;
 };
 
+const collectMessageImageIds = (messages) => {
+    const ids = [];
+    if (!Array.isArray(messages)) return ids;
+
+    for (const msg of messages) {
+        if (msg && Array.isArray(msg.imageIds)) {
+            for (const imgId of msg.imageIds) {
+                const strId = String(imgId);
+                if (!ids.includes(strId)) {
+                    ids.push(strId);
+                }
+            }
+        }
+        if (msg && Array.isArray(msg.attachments)) {
+            for (const att of msg.attachments) {
+                if (att && att.imageId) {
+                    const strId = String(att.imageId);
+                    if (!ids.includes(strId)) {
+                        ids.push(strId);
+                    }
+                }
+            }
+        }
+    }
+
+    return ids;
+};
+
+const validateOwnedImages = async (imageIds, userId) => {
+    if (!Array.isArray(imageIds)) return false;
+    const uniqueIds = [...new Set(imageIds.map((id) => String(id)))];
+    if (!uniqueIds.every((id) => mongoose.Types.ObjectId.isValid(id))) {
+        return false;
+    }
+    if (uniqueIds.length === 0) return true;
+    const count = await ChatImage.countDocuments({
+        _id: { $in: uniqueIds },
+        userId
+    });
+    return count === uniqueIds.length;
+};
+
+const chatImageUpload = multer({
+    storage: multer.memoryStorage(),
+    fileFilter: (_req, file, cb) => {
+        if (CHAT_IMAGE_MIME_TYPES.has(file.mimetype)) {
+            cb(null, true);
+        } else {
+            cb(new Error("Only PNG, JPG, JPEG, and WEBP images are allowed."));
+        }
+    },
+    limits: {
+        fileSize: MAX_IMAGE_FILE_BYTES,
+        files: MAX_IMAGES_PER_MESSAGE
+    }
+});
+
 const app = express();
 
 const storage = multer.diskStorage({
     destination: (req, file, cb) => {
-        cb(null, path.join(__dirname, "../uploads"));
+        ensureDataDirectories();
+        cb(null, DOCUMENTS_DIR);
     },
 
     filename: (req, file, cb) => {
@@ -166,12 +262,152 @@ const safeDeleteAvatarFiles = async (filenames) => {
     }
 };
 
-app.use(cors());
+const activeAllowedOrigins = new Set();
+
+app.use(
+    cors(
+        IS_PACKAGED
+            ? {
+                  origin: (origin, callback) => {
+                      if (!origin || activeAllowedOrigins.has(origin)) {
+                          callback(null, true);
+                          return;
+                      }
+                      callback(new Error("CORS origin denied"));
+                  },
+                  credentials: false
+              }
+            : undefined
+    )
+);
 app.use(express.json());
 
-app.get("/", (req, res) => {
-    res.send("DocuMind Backend is running!");
+function modelTagMatches(installedName, requiredTag) {
+    if (!installedName || !requiredTag) return false;
+    const a = String(installedName).trim().toLowerCase();
+    const b = String(requiredTag).trim().toLowerCase();
+    if (a === b) return true;
+    const aBase = a.endsWith(":latest") ? a.slice(0, -7) : a;
+    const bBase = b.endsWith(":latest") ? b.slice(0, -7) : b;
+    return aBase === bBase;
+}
+
+async function checkDependencies() {
+    const dbConnected = mongoose.connection.readyState === 1;
+    const ollamaUrl = (process.env.OLLAMA_URL || "http://127.0.0.1:11434").replace(/\/+$/, "");
+    const llmModel = (process.env.LLM_MODEL || "qwen3:4b-instruct-2507-q4_K_M").trim();
+    const embeddingModel = (process.env.EMBEDDING_MODEL || "nomic-embed-text").trim();
+    const visionModel = (process.env.VISION_MODEL || "qwen2.5vl:3b").trim();
+
+    let ollamaReachable = false;
+    let installedModels = [];
+
+    try {
+        const ollamaResponse = await fetch(`${ollamaUrl}/api/tags`, {
+            signal: AbortSignal.timeout(2500)
+        });
+        if (ollamaResponse.ok) {
+            ollamaReachable = true;
+            const data = await ollamaResponse.json().catch(() => ({}));
+            installedModels = Array.isArray(data.models)
+                ? data.models.map((m) => m?.name || m?.model).filter(Boolean)
+                : [];
+        }
+    } catch {
+        ollamaReachable = false;
+    }
+
+    const llmAvailable = ollamaReachable && installedModels.some((m) => modelTagMatches(m, llmModel));
+    const embeddingAvailable =
+        ollamaReachable && installedModels.some((m) => modelTagMatches(m, embeddingModel));
+    const visionAvailable =
+        ollamaReachable && installedModels.some((m) => modelTagMatches(m, visionModel));
+
+    const missingRequired = [];
+    if (!dbConnected) missingRequired.push("mongodb");
+    if (!ollamaReachable) {
+        missingRequired.push("ollama");
+    } else {
+        if (!llmAvailable) missingRequired.push(`model:${llmModel}`);
+        if (!embeddingAvailable) missingRequired.push(`model:${embeddingModel}`);
+    }
+
+    const missingOptional = [];
+    if (ollamaReachable && !visionAvailable) {
+        missingOptional.push(`model:${visionModel}`);
+    }
+
+    return {
+        ready: missingRequired.length === 0,
+        database: {
+            connected: dbConnected
+        },
+        ollama: {
+            reachable: ollamaReachable
+        },
+        models: {
+            llm: { name: llmModel, available: llmAvailable, required: true },
+            embedding: { name: embeddingModel, available: embeddingAvailable, required: true },
+            vision: { name: visionModel, available: visionAvailable, required: false }
+        },
+        missingRequired,
+        missingOptional
+    };
+}
+
+app.get("/api/ready", (_req, res) => {
+    const dbConnected = mongoose.connection.readyState === 1;
+    res.status(dbConnected ? 200 : 503).json({
+        ready: dbConnected,
+        database: {
+            connected: dbConnected,
+            name: dbConnected ? mongoose.connection.name : null
+        },
+        uptimeMs: Date.now() - SERVER_ENTRY_TIME_MS
+    });
 });
+
+app.get("/api/system/dependencies", async (_req, res) => {
+    try {
+        const status = await checkDependencies();
+        res.status(200).json(status);
+    } catch (error) {
+        res.status(500).json({
+            ready: false,
+            error: "Failed to check local dependencies."
+        });
+    }
+});
+
+app.post("/api/system/retry-db", async (_req, res) => {
+    try {
+        if (mongoose.connection.readyState === 1) {
+            return res.status(200).json({ connected: true });
+        }
+        const result = await connectDB({ allowFailure: true, serverSelectionTimeoutMS: 3500 });
+        res.status(result.connected ? 200 : 503).json({
+            connected: result.connected,
+            error: result.connected ? null : "Could not connect to local MongoDB."
+        });
+    } catch {
+        res.status(503).json({
+            connected: false,
+            error: "Could not connect to local MongoDB."
+        });
+    }
+});
+
+const FRONTEND_DIST_DIR = process.env.DOCUMIND_FRONTEND_DIST
+    ? path.resolve(process.env.DOCUMIND_FRONTEND_DIST)
+    : null;
+
+if (FRONTEND_DIST_DIR) {
+    app.use(express.static(FRONTEND_DIST_DIR));
+} else {
+    app.get("/", (req, res) => {
+        res.send("DocuMind Backend is running!");
+    });
+}
 
 app.get("/api/health", async (req, res) => {
     const dbConnected = mongoose.connection.readyState === 1;
@@ -253,6 +489,16 @@ app.post("/api/auth/register", async (req, res) => {
         });
 
     } catch (error) {
+        if (error && error.code === 13297) {
+            console.error(
+                `Database configuration error (MongoDB 13297): database name casing mismatch on "${mongoose.connection.name}". Expected "DocuMind".`
+            );
+            return res.status(500).json({
+                message:
+                    "Database configuration error: the configured database name does not match the existing local database casing. Please check DocuMind settings."
+            });
+        }
+
         console.error("Registration error:", error);
 
         res.status(500).json({
@@ -322,6 +568,16 @@ app.post("/api/auth/login", async (req, res) => {
         });
 
     } catch (error) {
+        if (error && error.code === 13297) {
+            console.error(
+                `Database configuration error (MongoDB 13297): database name casing mismatch on "${mongoose.connection.name}". Expected "DocuMind".`
+            );
+            return res.status(500).json({
+                message:
+                    "Database configuration error: the configured database name does not match the existing local database casing. Please check DocuMind settings."
+            });
+        }
+
         console.error("Login error:", error);
 
         res.status(500).json({
@@ -331,6 +587,7 @@ app.post("/api/auth/login", async (req, res) => {
 });
 
 const PORT = process.env.PORT || 5000;
+const HOST = process.env.HOST || "127.0.0.1";
 
 
 app.get("/api/documents", authMiddleware, async (req, res) => {
@@ -363,7 +620,12 @@ app.get("/api/documents/:id/file", authMiddleware, async (req, res) => {
             });
         }
 
-        const filePath = path.join(__dirname, "..", document.filePath);
+        const filePath = resolveDocumentPath(document.filePath);
+        if (!filePath) {
+            return res.status(400).json({
+                message: "Invalid document file path."
+            });
+        }
 
         res.sendFile(filePath, (error) => {
             if (error && !res.headersSent) {
@@ -401,14 +663,11 @@ app.delete("/api/documents/:id", authMiddleware, async (req, res) => {
             });
         }
 
-        // Resolve the stored file path and verify it stays strictly inside server/uploads
-        const uploadsDir = path.resolve(__dirname, "../uploads");
-        const resolvedFilePath = path.resolve(__dirname, "..", document.filePath || "");
-        const relativePath = path.relative(uploadsDir, resolvedFilePath);
+        // Resolve the stored file path and verify it stays strictly inside DOCUMENTS_DIR
+        const resolvedFilePath = resolveDocumentPath(document.filePath);
         const isInsideUploads =
-            Boolean(relativePath) &&
-            !relativePath.startsWith("..") &&
-            !path.isAbsolute(relativePath);
+            Boolean(resolvedFilePath) &&
+            isStrictlyInsideDir(DOCUMENTS_DIR, resolvedFilePath);
 
         if (!isInsideUploads) {
             return res.status(400).json({
@@ -470,7 +729,7 @@ app.post(
                 filename: req.file.filename,
                 originalName: req.file.originalname,
                 fileSize: req.file.size,
-                filePath: `uploads/${req.file.filename}`,
+                filePath: toStoredDocumentPath(req.file.filename),
                 extractedText: extractedText
             });
 
@@ -509,9 +768,17 @@ app.post("/api/ai/chat", authMiddleware, async (req, res) => {
     try {
         const { prompt } = req.body;
 
-        if (!prompt) {
+        if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
             return res.status(400).json({
                 message: "Please provide a prompt."
+            });
+        }
+
+        const identityAnswer = handleIdentityQuestion(prompt);
+        if (identityAnswer) {
+            console.log("DocuMind mode: IDENTITY (chat)");
+            return res.status(200).json({
+                reply: identityAnswer
             });
         }
 
@@ -555,29 +822,326 @@ app.post("/api/ai/chat", authMiddleware, async (req, res) => {
 });
 
 app.post("/api/ai/ask", authMiddleware, async (req, res) => {
-    try {
-        const { question, history, documentIds } = req.body;
+    const controller = new AbortController();
+    const onClose = () => {
+        if (!res.writableEnded) {
+            controller.abort();
+        }
+    };
+    res.on("close", onClose);
 
-        if (!question || !question.trim()) {
+    try {
+        const { question, history, documentIds, imageIds } = req.body;
+
+        const safeImageIds = Array.isArray(imageIds) ? imageIds : [];
+        if (
+            imageIds !== undefined &&
+            imageIds !== null &&
+            !Array.isArray(imageIds)
+        ) {
             return res.status(400).json({
-                message: "Please provide a question."
+                message: "imageIds must be an array of image IDs."
+            });
+        }
+
+        if (
+            (!question || typeof question !== "string" || !question.trim()) &&
+            safeImageIds.length === 0
+        ) {
+            return res.status(400).json({
+                message: "Please provide a question or attach an image."
+            });
+        }
+
+        if (
+            documentIds !== undefined &&
+            documentIds !== null &&
+            !Array.isArray(documentIds)
+        ) {
+            return res.status(400).json({
+                message: "documentIds must be an array of document IDs."
             });
         }
 
         const safeHistory = Array.isArray(history) ? history : [];
         const safeDocumentIds = Array.isArray(documentIds) ? documentIds : [];
-        const answer = await answerQuestion(question, safeHistory, safeDocumentIds, req.user.userId);
+        const answer = await answerQuestion(
+            typeof question === "string" ? question : "",
+            safeHistory,
+            safeDocumentIds,
+            req.user.userId,
+            { signal: controller.signal, imageIds: safeImageIds }
+        );
 
         res.json({
             answer: answer
         });
 
     } catch (error) {
+        if (error?.name === "AbortError" || controller.signal.aborted) {
+            return;
+        }
         console.error("AI Ask Error:", error);
 
-        res.status(500).json({
-            message: error.message
+        if (!res.headersSent) {
+            res.status(error.statusCode || 500).json({
+                message: error.message
+            });
+        }
+    } finally {
+        res.off("close", onClose);
+    }
+});
+
+app.post("/api/ai/ask/stream", authMiddleware, async (req, res) => {
+    const { question, history, documentIds, imageIds } = req.body;
+
+    if (
+        imageIds !== undefined &&
+        imageIds !== null &&
+        !Array.isArray(imageIds)
+    ) {
+        return res.status(400).json({
+            message: "imageIds must be an array of image IDs."
         });
+    }
+
+    const safeImageIds = Array.isArray(imageIds) ? imageIds : [];
+
+    if (
+        (!question || typeof question !== "string" || !question.trim()) &&
+        safeImageIds.length === 0
+    ) {
+        return res.status(400).json({
+            message: "Please provide a question or attach an image."
+        });
+    }
+
+    if (
+        documentIds !== undefined &&
+        documentIds !== null &&
+        !Array.isArray(documentIds)
+    ) {
+        return res.status(400).json({
+            message: "documentIds must be an array of document IDs."
+        });
+    }
+
+    const safeHistory = Array.isArray(history) ? history : [];
+    const safeDocumentIds = Array.isArray(documentIds) ? documentIds : [];
+
+    res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    const controller = new AbortController();
+    const onClose = () => {
+        if (!res.writableEnded) {
+            controller.abort();
+        }
+    };
+    res.on("close", onClose);
+
+    const writeEvent = (payload) => {
+        if (res.writableEnded || res.destroyed) return;
+        res.write(`${JSON.stringify(payload)}\n`);
+    };
+
+    try {
+        const result = await streamAnswerQuestion(
+            typeof question === "string" ? question : "",
+            safeHistory,
+            safeDocumentIds,
+            req.user.userId,
+            {
+                signal: controller.signal,
+                imageIds: safeImageIds,
+                onStatus: (stage, mode) => {
+                    writeEvent({ type: "status", stage, mode });
+                },
+                onDelta: (content) => {
+                    writeEvent({ type: "delta", content });
+                }
+            }
+        );
+
+        writeEvent({
+            type: "done",
+            answer: result.answer,
+            mode: result.mode,
+            limited: result.limited,
+            cancelled: result.cancelled
+        });
+    } catch (error) {
+        if (!(error?.name === "AbortError" || controller.signal.aborted)) {
+            console.error("AI Stream Error:", error);
+            writeEvent({
+                type: "error",
+                statusCode: error.statusCode || 500,
+                message: error.message || "AI response generation failed."
+            });
+        }
+    } finally {
+        res.off("close", onClose);
+        if (!res.writableEnded) {
+            res.end();
+        }
+    }
+});
+
+// Authenticated chat image upload, retrieval, and deletion
+app.post(
+    "/api/images/upload",
+    authMiddleware,
+    (req, res, next) => {
+        chatImageUpload.array("images", MAX_IMAGES_PER_MESSAGE)(req, res, (err) => {
+            if (err) {
+                return res.status(400).json({
+                    message:
+                        err.code === "LIMIT_FILE_SIZE"
+                            ? "Image exceeds the 10 MB size limit."
+                            : err.code === "LIMIT_FILE_COUNT"
+                                ? `You can upload up to ${MAX_IMAGES_PER_MESSAGE} images per message.`
+                                : err.message || "Invalid image upload."
+                });
+            }
+            next();
+        });
+    },
+    async (req, res) => {
+        const writtenFilenames = [];
+        try {
+            const files = Array.isArray(req.files) ? req.files : [];
+            if (files.length === 0) {
+                return res.status(400).json({
+                    message: "Please select at least one image to upload."
+                });
+            }
+
+            let linkedChatId = null;
+            if (req.body?.chatId) {
+                if (!mongoose.Types.ObjectId.isValid(req.body.chatId)) {
+                    return res.status(400).json({ message: "Invalid chat ID." });
+                }
+                const ownedChat = await Chat.findOne({
+                    _id: req.body.chatId,
+                    userId: req.user.userId
+                }).select("_id");
+                if (!ownedChat) {
+                    return res.status(404).json({ message: "Conversation not found." });
+                }
+                linkedChatId = ownedChat._id;
+            }
+
+            const validated = [];
+            for (const file of files) {
+                const check = validateChatImageBuffer(file.buffer);
+                if (!check.valid) {
+                    return res.status(400).json({ message: check.message });
+                }
+                validated.push({ file, check });
+            }
+
+            await fs.mkdir(CHAT_IMAGES_DIR, { recursive: true });
+
+            const savedImages = [];
+            for (const { file, check } of validated) {
+                const filename = generateChatImageFilename(req.user.userId, check.ext);
+                const targetPath = resolveChatImagePath(filename);
+                await fs.writeFile(targetPath, file.buffer);
+                writtenFilenames.push(filename);
+
+                const doc = await ChatImage.create({
+                    userId: req.user.userId,
+                    chatId: linkedChatId,
+                    filename,
+                    originalName: String(file.originalname || "image").slice(0, 180),
+                    mimeType: check.mimeType,
+                    size: file.buffer.length,
+                    width: check.width,
+                    height: check.height
+                });
+
+                savedImages.push({
+                    id: String(doc._id),
+                    originalName: doc.originalName,
+                    mimeType: doc.mimeType,
+                    size: doc.size,
+                    width: doc.width,
+                    height: doc.height
+                });
+            }
+
+            res.status(201).json({ images: savedImages });
+        } catch (error) {
+            await safeDeleteChatImageFiles(writtenFilenames);
+            console.error("Chat Image Upload Error:", error);
+            res.status(500).json({
+                message: "Failed to upload image."
+            });
+        }
+    }
+);
+
+app.get("/api/images/:id/file", authMiddleware, async (req, res) => {
+    try {
+        const { id } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ message: "Invalid image ID." });
+        }
+
+        const image = await ChatImage.findOne({
+            _id: id,
+            userId: req.user.userId
+        }).lean();
+
+        if (!image) {
+            return res.status(404).json({ message: "Image not found." });
+        }
+
+        const filePath = resolveChatImagePath(image.filename);
+        if (!filePath) {
+            return res.status(404).json({ message: "Image file not found." });
+        }
+
+        res.setHeader("Content-Type", image.mimeType);
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Cache-Control", "private, no-store");
+
+        res.sendFile(filePath, (err) => {
+            if (err && !res.headersSent) {
+                res.status(404).json({ message: "Image file not found." });
+            }
+        });
+    } catch (error) {
+        console.error("Get Chat Image Error:", error);
+        res.status(500).json({ message: "Failed to load image." });
+    }
+});
+
+app.delete("/api/images/:id", authMiddleware, async (req, res) => {
+    try {
+        const { id } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ message: "Invalid image ID." });
+        }
+
+        const deleted = await ChatImage.findOneAndDelete({
+            _id: id,
+            userId: req.user.userId
+        });
+
+        if (!deleted) {
+            return res.status(404).json({ message: "Image not found." });
+        }
+
+        await safeDeleteChatImageFiles([deleted.filename]);
+        res.status(200).json({ message: "Image deleted.", deletedImageId: deleted._id });
+    } catch (error) {
+        console.error("Delete Chat Image Error:", error);
+        res.status(500).json({ message: "Failed to delete image." });
     }
 });
 
@@ -785,7 +1349,7 @@ app.patch("/api/chats/:id", authMiddleware, async (req, res) => {
             userId: req.user.userId
         },
             { $set: updates },
-            { new: true, runValidators: true }
+            { returnDocument: "after", runValidators: true }
         );
 
         if (!updatedChat) {
@@ -824,6 +1388,28 @@ app.delete("/api/chats/:id", authMiddleware, async (req, res) => {
             return res.status(404).json({
                 message: "Conversation not found."
             });
+        }
+
+        // Clean up chat images belonging to this deleted conversation
+        const referencedImageIds = collectMessageImageIds(deletedChat.messages);
+        const ownedImages = await ChatImage.find({
+            userId: req.user.userId,
+            $or: [
+                { chatId: deletedChat._id },
+                ...(referencedImageIds.length > 0
+                    ? [{ _id: { $in: referencedImageIds } }]
+                    : [])
+            ]
+        }).lean();
+
+        if (ownedImages.length > 0) {
+            const imgIds = ownedImages.map((img) => img._id);
+            const imgFiles = ownedImages.map((img) => img.filename);
+            await ChatImage.deleteMany({
+                _id: { $in: imgIds },
+                userId: req.user.userId
+            });
+            await safeDeleteChatImageFiles(imgFiles);
         }
 
         res.status(200).json({
@@ -1001,7 +1587,7 @@ app.post("/api/study-materials", authMiddleware, async (req, res) => {
                     $set: payload,
                     $setOnInsert: { createdAt: new Date() }
                 },
-                { new: true, upsert: true, runValidators: true }
+                { returnDocument: "after", upsert: true, runValidators: true }
             );
 
             return res.status(201).json({
@@ -1316,11 +1902,129 @@ app.delete("/api/users/me/avatar", authMiddleware, async (req, res) => {
     }
 });
 
-const startServer = async () => {
-    await connectDB();
+if (FRONTEND_DIST_DIR) {
+    // SPA fallback for client-side routes (Express 5 regex syntax; excludes /api)
+    app.get(/^(?!\/api(?:\/|$)).*/, (_req, res) => {
+        res.sendFile(path.join(FRONTEND_DIST_DIR, "index.html"));
+    });
+}
 
-    app.listen(PORT, () => {
-        console.log(`Server running on port ${PORT}`);
+let activeHttpServer = null;
+let isShuttingDown = false;
+
+const shutdownServer = async () => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+
+    try {
+        if (activeHttpServer) {
+            await new Promise((resolve) => {
+                activeHttpServer.close(() => resolve());
+            });
+        }
+        if (mongoose.connection.readyState !== 0) {
+            await mongoose.connection.close();
+        }
+    } catch {
+        // Ignore shutdown errors during exit
+    } finally {
+        process.exit(0);
+    }
+};
+
+process.on("SIGTERM", shutdownServer);
+process.on("SIGINT", shutdownServer);
+
+if (process.parentPort) {
+    process.parentPort.on("message", (event) => {
+        const data = event?.data ?? event;
+        if (data && data.type === "shutdown") {
+            shutdownServer();
+        } else if (data && data.type === "retry-db") {
+            connectDB({ allowFailure: true, serverSelectionTimeoutMS: 3500 }).then((result) => {
+                try {
+                    process.parentPort.postMessage({
+                        type: "db-status",
+                        connected: result.connected,
+                        error: result.error
+                    });
+                } catch {
+                    // Ignore closed port
+                }
+            });
+        }
+    });
+}
+
+const startServer = async () => {
+    const moduleLoadMs = Date.now() - SERVER_ENTRY_TIME_MS;
+    const allowDegraded = process.env.DOCUMIND_ALLOW_DEGRADED_START === "true";
+    const dbResult = await connectDB({ allowFailure: allowDegraded });
+    const dbConnectMs = dbResult.durationMs ?? 0;
+
+    const listenPort = process.env.PORT !== undefined && process.env.PORT !== ""
+        ? Number(process.env.PORT)
+        : Number(PORT);
+
+    const listenStartMs = Date.now();
+    activeHttpServer = app.listen(listenPort, HOST, () => {
+        const listenMs = Date.now() - listenStartMs;
+        const backendTotalMs = Date.now() - SERVER_ENTRY_TIME_MS;
+        const address = activeHttpServer.address();
+        const actualPort = typeof address === "object" && address ? address.port : listenPort;
+        const origin = `http://${HOST}:${actualPort}`;
+        activeAllowedOrigins.add(origin);
+
+        console.log(
+            `[STARTUP_TIMING] backend moduleLoad=${moduleLoadMs}ms dbConnect=${dbConnectMs}ms listen=${listenMs}ms total=${backendTotalMs}ms`
+        );
+        console.log(`Server running on ${origin}`);
+
+        if (process.parentPort) {
+            try {
+                process.parentPort.postMessage({
+                    type: "ready",
+                    host: HOST,
+                    port: actualPort,
+                    url: origin,
+                    dbConnected: dbResult.connected,
+                    dbError: dbResult.error,
+                    timings: {
+                        moduleLoadMs,
+                        dbConnectMs,
+                        listenMs,
+                        backendTotalMs
+                    }
+                });
+            } catch {
+                // Ignore closed port
+            }
+        }
+
+        // Run nonessential Ollama model preload asynchronously in the background
+        // so it never blocks Express readiness or workspace opening.
+        if (dbResult.connected) {
+            setImmediate(() => {
+                preloadModel().catch((err) => {
+                    console.error("DocuMind preload unexpected error:", err?.message || err);
+                });
+            });
+        }
+    });
+
+    activeHttpServer.on("error", (err) => {
+        console.error("Server listen error:", err?.message || err);
+        if (process.parentPort) {
+            try {
+                process.parentPort.postMessage({
+                    type: "error",
+                    message: err?.message || "Failed to start local backend server."
+                });
+            } catch {
+                // Ignore closed port
+            }
+        }
+        process.exit(1);
     });
 };
 

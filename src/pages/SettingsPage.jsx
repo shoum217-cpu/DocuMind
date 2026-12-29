@@ -15,9 +15,11 @@ import {
   AlertTriangle,
   Check,
   Camera,
+  Keyboard,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import Avatar from '../components/profile/Avatar';
+import KeyboardShortcuts from '../components/settings/KeyboardShortcuts';
 import './SettingsPage.css';
 
 const SETTINGS_CATEGORIES = [
@@ -28,6 +30,7 @@ const SETTINGS_CATEGORIES = [
   { id: 'ai', label: 'AI Preferences', icon: Cpu },
   { id: 'privacy', label: 'Privacy & Data', icon: Shield },
   { id: 'accessibility', label: 'Accessibility', icon: Eye },
+  { id: 'shortcuts', label: 'Keyboard Shortcuts', icon: Keyboard },
 ];
 
 const THEME_OPTIONS = [
@@ -77,6 +80,10 @@ export default function SettingsPage({
   onClearChats,
   onClearDocuments,
   onOpenAvatarManager,
+  zoomPercent = 100,
+  onZoomIn,
+  onZoomOut,
+  onZoomReset,
 }) {
   const { user, avatarMeta } = useAuth();
   const [searchParams] = useSearchParams();
@@ -847,6 +854,19 @@ export default function SettingsPage({
                 />
               </div>
             </section>
+          )}
+
+          {activeCategory === 'shortcuts' && (
+            <KeyboardShortcuts
+              shortcutsEnabled={settings.shortcutsEnabled !== false}
+              zoomPercent={zoomPercent}
+              onToggleShortcuts={(val) =>
+                onUpdateSettings({ shortcutsEnabled: val })
+              }
+              onZoomIn={onZoomIn}
+              onZoomOut={onZoomOut}
+              onZoomReset={onZoomReset}
+            />
           )}
         </div>
       </div>

@@ -13,53 +13,10 @@ import { useAuth } from '../context/AuthContext';
 import Avatar from './profile/Avatar';
 import './TopBar.css';
 
-function getStatusDisplay(systemStatus) {
-  if (!systemStatus || systemStatus.checking) {
-    return {
-      tone: 'neutral',
-      label: 'Checking local services...',
-      title: 'Checking backend, Ollama, and MongoDB status',
-    };
-  }
-
-  if (!systemStatus.backend) {
-    return {
-      tone: 'error',
-      label: 'Backend unavailable',
-      title: 'Unable to reach DocuMind backend server',
-    };
-  }
-
-  if (systemStatus.database !== 'connected') {
-    return {
-      tone: 'error',
-      label: 'Database disconnected',
-      title: 'Backend is running, but MongoDB is disconnected',
-    };
-  }
-
-  if (systemStatus.ollama !== 'connected') {
-    return {
-      tone: 'error',
-      label: 'Ollama is not running',
-      title: 'Backend and MongoDB are ready, but Ollama is unreachable',
-    };
-  }
-
-  const modelLabel = systemStatus.model || 'Local model';
-  return {
-    tone: 'ok',
-    label: `Local · ${modelLabel} · MongoDB connected`,
-    title: `Backend, Ollama (${modelLabel}), and MongoDB connected`,
-  };
-}
-
 export default function TopBar({
   isSidebarOpen,
   onOpenSidebar,
   pageTitle,
-  systemStatus,
-  onRefreshStatus,
   onSignOut,
   onOpenAvatarManager,
 }) {
@@ -71,7 +28,6 @@ export default function TopBar({
 
   const username = user?.username || APP_CONFIG.user.name;
   const email = user?.email || '';
-  const statusInfo = getStatusDisplay(systemStatus);
 
   useEffect(() => {
     if (!isMenuOpen) return undefined;
@@ -155,7 +111,7 @@ export default function TopBar({
           aria-expanded={isSidebarOpen}
           aria-hidden={isSidebarOpen}
           tabIndex={isSidebarOpen ? -1 : 0}
-          title="Expand sidebar"
+          title="Expand sidebar (Ctrl+B)"
         >
           <Menu size={19} className="topbar__menu-icon" />
         </button>
@@ -164,17 +120,6 @@ export default function TopBar({
       </div>
 
       <div className="topbar__right">
-        <button
-          type="button"
-          className={`topbar__status topbar__status--${statusInfo.tone}`}
-          onClick={onRefreshStatus}
-          title={statusInfo.title}
-          aria-live="polite"
-        >
-          <span className="topbar__status-dot" aria-hidden="true" />
-          <span className="topbar__status-text">{statusInfo.label}</span>
-        </button>
-
         <div className="topbar__profile-wrap" ref={menuWrapRef}>
           <button
             type="button"
@@ -258,6 +203,7 @@ export default function TopBar({
                 role="menuitem"
                 className="topbar__dropdown-item"
                 onClick={handleOpenSettings}
+                title="Settings (Ctrl+,)"
               >
                 <Settings size={15} />
                 <span>Settings</span>
