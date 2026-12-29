@@ -1,0 +1,1611 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src file: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DocuMind Setup</title>
+    <style>
+      :root {
+        --bg: #0d0d10;
+        --sidebar: #121218;
+        --card: #19191f;
+        --card-hover: #1e1e26;
+        --border: #2c2c35;
+        --border-subtle: rgba(255, 255, 255, 0.06);
+        --purple: #8664f7;
+        --purple-hover: #987dfa;
+        --purple-soft: rgba(134, 100, 247, 0.14);
+        --text: #f5f5f7;
+        --muted: #a1a1aa;
+        --muted-dim: #71717a;
+        --ok: #34d399;
+        --ok-soft: rgba(52, 211, 153, 0.14);
+        --warn: #fbbf24;
+        --warn-soft: rgba(251, 191, 36, 0.14);
+        --err: #f87171;
+        --err-soft: rgba(248, 113, 113, 0.14);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        width: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        overflow: hidden;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .app {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        display: flex;
+      }
+
+      /* ===== Screen 1: Welcome Split Layout ===== */
+      .welcome {
+        width: 100%;
+        height: 100%;
+        display: none;
+      }
+      .welcome.active {
+        display: flex;
+        animation: screenEnter 220ms ease;
+      }
+
+      .welcome__left {
+        position: relative;
+        width: 38%;
+        height: 100%;
+        background: radial-gradient(circle at 20% 20%, #2a1d54 0%, #120f1f 48%, #0d0d10 100%);
+        border-right: 1px solid var(--border);
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 32px 28px;
+      }
+
+      .welcome__artwork {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        opacity: 0.48;
+        mix-blend-mode: screen;
+        pointer-events: none;
+      }
+
+      .welcome__brand {
+        position: relative;
+        z-index: 2;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 18px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+
+      .welcome__brand img {
+        width: 32px;
+        height: 32px;
+        object-fit: contain;
+      }
+
+      .welcome__left-foot {
+        position: relative;
+        z-index: 2;
+        font-size: 12px;
+        color: #d4d4d8;
+        opacity: 0.85;
+      }
+
+      .welcome__right {
+        flex: 1;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 40px 44px 24px;
+      }
+
+      .welcome__content {
+        max-width: 480px;
+      }
+
+      .welcome__title {
+        margin: 0 0 8px;
+        font-size: 30px;
+        font-weight: 600;
+        letter-spacing: -0.025em;
+      }
+
+      .welcome__subtitle {
+        margin: 0 0 14px;
+        font-size: 15px;
+        font-weight: 500;
+        color: #c4b5fd;
+      }
+
+      .welcome__desc {
+        margin: 0 0 24px;
+        font-size: 14px;
+        line-height: 1.6;
+        color: var(--muted);
+      }
+
+      .features {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        margin-bottom: 22px;
+      }
+
+      .feature-row {
+        display: flex;
+        align-items: center;
+        gap: 15px;
+      }
+
+      .feature-icon {
+        width: 28px;
+        height: 28px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #a78bfa;
+        background: transparent;
+        border: none;
+        border-radius: 0;
+        padding: 0;
+        box-shadow: none;
+        flex-shrink: 0;
+      }
+
+      .feature-row strong {
+        display: block;
+        font-size: 13.5px;
+        font-weight: 600;
+        color: var(--text);
+        margin-bottom: 2px;
+      }
+
+      .feature-row span {
+        display: block;
+        font-size: 12.5px;
+        color: var(--muted);
+      }
+
+      .info-note {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: var(--card);
+        border: 1px solid var(--border);
+        font-size: 12px;
+        line-height: 1.45;
+        color: var(--muted);
+      }
+
+      .welcome__footer {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding-top: 16px;
+        border-top: 1px solid var(--border-subtle);
+      }
+
+      /* ===== Screens 2–6: Sidebar Shell ===== */
+      .shell {
+        width: 100%;
+        height: 100%;
+        display: none;
+      }
+      .shell.active {
+        display: flex;
+      }
+
+      .sidebar {
+        width: 230px;
+        flex-shrink: 0;
+        height: 100%;
+        background: var(--sidebar);
+        border-right: 1px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        padding: 22px 16px 18px;
+      }
+
+      .sidebar__brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 0 6px 22px;
+        font-size: 15px;
+        font-weight: 700;
+      }
+
+      .sidebar__brand img {
+        width: 26px;
+        height: 26px;
+        object-fit: contain;
+      }
+
+      .timeline {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+      }
+
+      .t-step {
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 9px 10px;
+        border-radius: 10px;
+        background: transparent;
+        border: none;
+        width: 100%;
+        text-align: left;
+        color: var(--muted-dim);
+        font-size: 13px;
+        font-weight: 500;
+        cursor: default;
+        transition: background 140ms ease, color 140ms ease;
+      }
+
+      .t-step:not(:last-child)::after {
+        content: '';
+        position: absolute;
+        left: 22px;
+        top: 31px;
+        width: 1.5px;
+        height: 18px;
+        background: var(--border);
+      }
+
+      .t-step.done:not(:last-child)::after {
+        background: rgba(134, 100, 247, 0.55);
+      }
+
+      .t-step.done {
+        color: var(--text);
+        cursor: pointer;
+      }
+      .t-step.done:hover {
+        background: rgba(255, 255, 255, 0.04);
+      }
+
+      .t-step.active {
+        background: var(--purple-soft);
+        color: var(--text);
+        font-weight: 600;
+      }
+
+      .t-circle {
+        width: 25px;
+        height: 25px;
+        border-radius: 50%;
+        border: 1.5px solid var(--border);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 11px;
+        font-weight: 600;
+        flex-shrink: 0;
+        background: var(--sidebar);
+        z-index: 1;
+      }
+
+      .t-step.active .t-circle {
+        border-color: var(--purple);
+        color: #ddd6fe;
+      }
+
+      .t-step.done .t-circle {
+        background: var(--purple);
+        border-color: var(--purple);
+        color: #fff;
+      }
+
+      .sidebar__version {
+        padding: 12px 6px 0;
+        border-top: 1px solid var(--border-subtle);
+        font-size: 11.5px;
+        color: var(--muted-dim);
+      }
+
+      /* ===== Content Column ===== */
+      .main {
+        flex: 1;
+        min-width: 0;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .main__scroll {
+        flex: 1;
+        overflow-y: auto;
+        padding: 28px 40px 18px;
+        scrollbar-width: thin;
+        scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+      }
+
+      .main__scroll::-webkit-scrollbar {
+        width: 7px;
+      }
+
+      .main__scroll::-webkit-scrollbar-track {
+        background: transparent;
+      }
+
+      .main__scroll::-webkit-scrollbar-thumb {
+        background: rgba(255, 255, 255, 0.15);
+        border-radius: 999px;
+      }
+
+      .main__scroll::-webkit-scrollbar-thumb:hover {
+        background: rgba(255, 255, 255, 0.25);
+      }
+
+      .screen {
+        display: none;
+      }
+      .screen.active {
+        display: block;
+        animation: screenEnter 220ms ease;
+      }
+
+      @keyframes screenEnter {
+        from { opacity: 0; transform: translateX(8px); }
+        to { opacity: 1; transform: translateX(0); }
+      }
+
+      .s-title {
+        margin: 0 0 6px;
+        font-size: 24px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+      }
+
+      .s-desc {
+        margin: 0 0 22px;
+        font-size: 13.5px;
+        line-height: 1.55;
+        color: var(--muted);
+      }
+
+      /* ===== Diagnostic Table (Screen 2) ===== */
+      .check-table {
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        background: var(--card);
+        overflow: hidden;
+      }
+
+      .check-row {
+        display: grid;
+        grid-template-columns: 32px 170px 1fr auto;
+        align-items: center;
+        gap: 12px;
+        padding: 12px 16px;
+        border-bottom: 1px solid var(--border-subtle);
+        font-size: 13px;
+      }
+
+      .check-row:last-child {
+        border-bottom: none;
+      }
+
+      .check-row__icon {
+        color: var(--muted);
+        display: flex;
+        align-items: center;
+      }
+
+      .check-row__label {
+        color: var(--text);
+        font-weight: 500;
+      }
+
+      .check-row__val {
+        color: var(--muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      /* ===== Cards (Screens 3, 4, 5) ===== */
+      .stack {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 16px 18px;
+        transition: border-color 150ms ease, background 150ms ease;
+      }
+
+      .card:hover {
+        border-color: rgba(255, 255, 255, 0.16);
+      }
+
+      .card--selected {
+        border-color: rgba(134, 100, 247, 0.6);
+        background: rgba(134, 100, 247, 0.05);
+      }
+
+      .card-h {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
+      }
+
+      .card-h__left {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        min-width: 0;
+      }
+
+      .card-icon {
+        width: 40px;
+        height: 40px;
+        border-radius: 10px;
+        background: #23232c;
+        border: 1px solid var(--border);
+        color: #c4b5fd;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+
+      .card-title {
+        font-size: 14.5px;
+        font-weight: 600;
+        color: var(--text);
+      }
+
+      .card-sub {
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+
+      .card-meta {
+        font-size: 12px;
+        color: var(--muted-dim);
+        margin-top: 4px;
+      }
+
+      .card-h__right {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-shrink: 0;
+      }
+
+      /* ===== Badges ===== */
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .badge.ready { background: var(--ok-soft); color: var(--ok); }
+      .badge.warn { background: var(--warn-soft); color: var(--warn); }
+      .badge.err { background: var(--err-soft); color: var(--err); }
+      .badge.purple { background: var(--purple-soft); color: #ddd6fe; }
+      .badge.muted { background: rgba(255, 255, 255, 0.06); color: var(--muted); }
+
+      /* ===== Model Checkboxes ===== */
+      .model-check {
+        width: 18px;
+        height: 18px;
+        accent-color: var(--purple);
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+
+      .summary-bar {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 10px;
+        margin-top: 16px;
+        padding: 12px 14px;
+        border-radius: 10px;
+        background: #14141a;
+        border: 1px solid var(--border);
+        font-size: 12px;
+      }
+      .summary-bar span {
+        display: block;
+        color: var(--muted);
+        margin-bottom: 2px;
+      }
+      .summary-bar strong {
+        font-size: 13px;
+        color: var(--text);
+      }
+
+      /* ===== Progress ===== */
+      .progress-track {
+        width: 100%;
+        height: 7px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+      }
+
+      .progress-fill {
+        height: 100%;
+        width: 0%;
+        background: var(--purple);
+        transition: width 200ms ease;
+      }
+
+      .progress-meta {
+        display: flex;
+        justify-content: space-between;
+        margin-top: 6px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      details.tech-details {
+        margin-top: 14px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      details.tech-details summary {
+        cursor: pointer;
+        user-select: none;
+      }
+      details.tech-details pre {
+        margin: 8px 0 0;
+        padding: 10px 12px;
+        border-radius: 8px;
+        background: #121218;
+        border: 1px solid var(--border);
+        color: #d4d4d8;
+        font-size: 11px;
+        overflow-x: auto;
+      }
+
+      /* ===== Screen 6: Completion ===== */
+      .finish {
+        max-width: 500px;
+        margin: 4px auto 0;
+        text-align: center;
+      }
+
+      .success-ring {
+        width: 56px;
+        height: 56px;
+        border-radius: 50%;
+        margin: 0 auto 14px;
+        background: var(--ok-soft);
+        border: 1.5px solid rgba(52, 211, 153, 0.4);
+        color: var(--ok);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        animation: popIn 320ms cubic-bezier(0.2, 0.8, 0.2, 1);
+      }
+
+      @keyframes popIn {
+        from { transform: scale(0.8); opacity: 0; }
+        to { transform: scale(1); opacity: 1; }
+      }
+
+      .finish-list {
+        list-style: none;
+        padding: 0;
+        margin: 16px 0 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        text-align: left;
+      }
+
+      .finish-list li {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 9px 14px;
+        border-radius: 10px;
+        background: var(--card);
+        border: 1px solid var(--border);
+        font-size: 13px;
+      }
+
+      /* ===== Footer & Buttons ===== */
+      .main__footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 16px 40px;
+        border-top: 1px solid var(--border);
+        background: var(--bg);
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        border-radius: 9px;
+        padding: 9px 18px;
+        font-size: 13.5px;
+        font-weight: 500;
+        border: 1px solid transparent;
+        cursor: pointer;
+        transition: background 140ms ease, border-color 140ms ease, opacity 140ms ease;
+      }
+
+      .btn:focus-visible,
+      .t-step:focus-visible,
+      .model-check:focus-visible {
+        outline: 2px solid var(--purple);
+        outline-offset: 2px;
+      }
+
+      .btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
+      .btn--primary {
+        background: var(--purple);
+        color: #fff;
+      }
+      .btn--primary:hover:not(:disabled) {
+        background: var(--purple-hover);
+      }
+
+      .btn--secondary {
+        background: transparent;
+        border-color: var(--border);
+        color: var(--text);
+      }
+      .btn--secondary:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.05);
+      }
+
+      .btn--sm {
+        padding: 6px 12px;
+        font-size: 12.5px;
+      }
+
+      /* ===== Modal Dialogs ===== */
+      .dialog-backdrop {
+        display: none;
+        position: fixed;
+        inset: 0;
+        z-index: 60;
+        background: rgba(0, 0, 0, 0.65);
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+      }
+      .dialog-backdrop.visible {
+        display: flex;
+      }
+
+      .dialog {
+        width: 100%;
+        max-width: 420px;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 22px 24px;
+      }
+      .dialog h3 {
+        margin: 0 0 8px;
+        font-size: 17px;
+        font-weight: 600;
+      }
+      .dialog p {
+        margin: 0 0 18px;
+        font-size: 13px;
+        line-height: 1.55;
+        color: var(--muted);
+      }
+      .dialog__actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 10px;
+      }
+
+      .inline-error {
+        margin-top: 12px;
+        font-size: 12.5px;
+        color: var(--err);
+      }
+
+      .spinner {
+        width: 14px;
+        height: 14px;
+        border: 2px solid rgba(134, 100, 247, 0.25);
+        border-top-color: var(--purple);
+        border-radius: 50%;
+        animation: spin 0.8s linear infinite;
+        display: inline-block;
+      }
+
+      @keyframes spin {
+        to { transform: rotate(360deg); }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after {
+          animation-duration: 0.01ms !important;
+          transition-duration: 0.01ms !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <!-- SCREEN 1: WELCOME (Split-screen, no sidebar) -->
+      <section class="welcome active" id="welcomeScreen" aria-label="Welcome to DocuMind">
+        <div class="welcome__left">
+          <img class="welcome__artwork" id="welcomeArtwork" alt="" aria-hidden="true" />
+          <div class="welcome__brand">
+            <img id="welcomeLogo" src="../logo.png" alt="DocuMind logo" />
+            <span>DocuMind</span>
+          </div>
+          <div class="welcome__left-foot">Offline AI Study Assistant for Windows</div>
+        </div>
+
+        <div class="welcome__right">
+          <div class="welcome__content">
+            <h1 class="welcome__title">Welcome to DocuMind</h1>
+            <p class="welcome__subtitle">Learn anywhere. Stay offline.</p>
+            <p class="welcome__desc">
+              Your personal AI study assistant, designed to help you understand
+              documents, explore concepts and study privately on your own device.
+            </p>
+
+            <div class="features">
+              <div class="feature-row">
+                <span class="feature-icon" aria-hidden="true">
+                  <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/></svg>
+                </span>
+                <div>
+                  <strong>Document intelligence</strong>
+                  <span>Chat with PDFs and generate study materials.</span>
+                </div>
+              </div>
+              <div class="feature-row">
+                <span class="feature-icon" aria-hidden="true">
+                  <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/></svg>
+                </span>
+                <div>
+                  <strong>Local AI assistance</strong>
+                  <span>Get explanations, solve problems and practice concepts.</span>
+                </div>
+              </div>
+              <div class="feature-row">
+                <span class="feature-icon" aria-hidden="true">
+                  <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+                </span>
+                <div>
+                  <strong>Privacy first</strong>
+                  <span>Your study materials are processed locally.</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="info-note" role="note">
+              <span>An internet connection is required for any missing components and initial AI model downloads.</span>
+            </div>
+          </div>
+
+          <div class="welcome__footer">
+            <button type="button" class="btn btn--secondary" id="welcomeCancelBtn">Cancel</button>
+            <button type="button" class="btn btn--primary" id="getStartedBtn">Get started →</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCREENS 2–6: SIDEBAR + CONTENT -->
+      <div class="shell" id="wizardShell">
+        <aside class="sidebar" aria-label="Setup steps">
+          <div class="sidebar__brand">
+            <img id="sidebarLogo" src="../logo.png" alt="DocuMind logo" />
+            <span>DocuMind</span>
+          </div>
+          <nav class="timeline" id="timelineNav"></nav>
+          <div class="sidebar__version" id="appVersionLabel">Version —</div>
+        </aside>
+
+        <main class="main">
+          <div class="main__scroll">
+            <!-- SCREEN 2: System Check -->
+            <section class="screen" id="screen-check">
+              <h2 class="s-title">Let's check your device</h2>
+              <p class="s-desc">We'll check whether your computer is ready to run DocuMind locally.</p>
+              <div class="check-table" id="checkTable" aria-live="polite"></div>
+              <div style="margin-top: 14px;">
+                <button type="button" class="btn btn--secondary btn--sm" id="recheckBtn">Recheck</button>
+              </div>
+            </section>
+
+            <!-- SCREEN 3: Required Components -->
+            <section class="screen" id="screen-components">
+              <h2 class="s-title">Set up your local services</h2>
+              <p class="s-desc">DocuMind uses these components to store your data and run AI directly on your computer.</p>
+              <div class="stack" id="componentsStack"></div>
+              <div class="info-note" style="margin-top: 14px;">
+                Windows may request administrator permission when installing or starting system services. Existing installations are never overwritten.
+              </div>
+              <div class="inline-error" id="componentError" role="alert"></div>
+            </section>
+
+            <!-- SCREEN 4: AI Model Selection -->
+            <section class="screen" id="screen-models">
+              <h2 class="s-title">Choose your AI capabilities</h2>
+              <p class="s-desc">Select the features you'd like to use offline.</p>
+              <div class="stack" id="modelsSelectStack"></div>
+              <div class="summary-bar" id="selectionSummary"></div>
+            </section>
+
+            <!-- SCREEN 5: Installation Progress -->
+            <section class="screen" id="screen-install">
+              <h2 class="s-title">Preparing your workspace</h2>
+              <p class="s-desc">We're downloading the AI models needed to run DocuMind offline.</p>
+
+              <div class="card" style="margin-bottom: 14px;">
+                <div class="card-h" style="margin-bottom: 8px;">
+                  <strong style="font-size: 13.5px;">Overall progress</strong>
+                  <span id="overallPct" style="font-size: 13px; color: #ddd6fe; font-weight: 600;">0%</span>
+                </div>
+                <div class="progress-track">
+                  <div class="progress-fill" id="overallFill"></div>
+                </div>
+              </div>
+
+              <div class="stack" id="installList"></div>
+              <div class="inline-error" id="installError" role="alert"></div>
+
+              <details class="tech-details">
+                <summary>Technical details</summary>
+                <pre id="techLog">Waiting for download activity...</pre>
+              </details>
+            </section>
+
+            <!-- SCREEN 6: Finish -->
+            <section class="screen" id="screen-complete">
+              <div class="finish">
+                <div class="success-ring" aria-hidden="true">
+                  <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                </div>
+                <h2 class="s-title">You're all set!</h2>
+                <p class="s-desc" style="margin-bottom: 8px;">Your workspace is ready.</p>
+                <ul class="finish-list" id="finishList"></ul>
+                <p class="s-desc" style="margin-top: 10px;">
+                  You can now use your installed AI features offline.
+                </p>
+              </div>
+            </section>
+          </div>
+
+          <footer class="main__footer">
+            <button type="button" class="btn btn--secondary" id="backBtn">Back</button>
+            <button type="button" class="btn btn--primary" id="nextBtn">Continue →</button>
+          </footer>
+        </main>
+      </div>
+    </div>
+
+    <!-- Install Consent Dialog (explicit click required; Enter never auto-approves) -->
+    <div class="dialog-backdrop" id="consentModal" role="dialog" aria-modal="true" aria-labelledby="consentHeading">
+      <div class="dialog">
+        <h3 id="consentHeading">Install component?</h3>
+        <p id="consentBody"></p>
+        <div class="dialog__actions">
+          <button type="button" class="btn btn--secondary" id="consentCancelBtn">Cancel</button>
+          <button type="button" class="btn btn--primary" id="consentApproveBtn">Approve &amp; Install</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Exit Setup Confirmation Dialog -->
+    <div class="dialog-backdrop" id="exitModal" role="dialog" aria-modal="true" aria-labelledby="exitHeading">
+      <div class="dialog">
+        <h3 id="exitHeading">Exit setup?</h3>
+        <p>
+          Any active model download will be cancelled, but completed steps and
+          already installed components will be preserved for next time.
+        </p>
+        <div class="dialog__actions">
+          <button type="button" class="btn btn--secondary" id="exitContinueBtn">Continue setup</button>
+          <button type="button" class="btn btn--primary" id="exitConfirmBtn">Exit setup</button>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const STEP_DEFS = [
+        { id: 'welcome', num: '01', label: 'Welcome' },
+        { id: 'check', num: '02', label: 'System check' },
+        { id: 'components', num: '03', label: 'Components' },
+        { id: 'models', num: '04', label: 'AI models' },
+        { id: 'install', num: '05', label: 'Installation' },
+        { id: 'complete', num: '06', label: 'Finish' },
+      ];
+
+      let currentIndex = 0;
+      let maxReachedIndex = 0;
+      let statusData = null;
+      let selectedOptional = new Set();
+      let downloadTargets = [];
+      let progressMap = {};
+      let pendingInstallId = null;
+      let techLines = [];
+
+      const welcomeScreen = document.getElementById('welcomeScreen');
+      const wizardShell = document.getElementById('wizardShell');
+      const timelineNav = document.getElementById('timelineNav');
+      const backBtn = document.getElementById('backBtn');
+      const nextBtn = document.getElementById('nextBtn');
+      const checkTable = document.getElementById('checkTable');
+      const componentsStack = document.getElementById('componentsStack');
+      const componentError = document.getElementById('componentError');
+      const modelsSelectStack = document.getElementById('modelsSelectStack');
+      const selectionSummary = document.getElementById('selectionSummary');
+      const overallPct = document.getElementById('overallPct');
+      const overallFill = document.getElementById('overallFill');
+      const installList = document.getElementById('installList');
+      const installError = document.getElementById('installError');
+      const techLog = document.getElementById('techLog');
+      const finishList = document.getElementById('finishList');
+      const consentModal = document.getElementById('consentModal');
+      const exitModal = document.getElementById('exitModal');
+
+      function fmtBytes(bytes) {
+        if (!bytes || bytes <= 0) return '0 B';
+        const u = ['B', 'KB', 'MB', 'GB'];
+        let v = bytes;
+        let i = 0;
+        while (v >= 1024 && i < u.length - 1) { v /= 1024; i += 1; }
+        return `${v.toFixed(v >= 10 || i === 0 ? 0 : 1)} ${u[i]}`;
+      }
+
+      function fmtEta(sec) {
+        if (sec === null || sec === undefined || !Number.isFinite(sec) || sec <= 0) return '';
+        if (sec < 60) return `${sec}s left`;
+        return `${Math.floor(sec / 60)}m ${sec % 60}s left`;
+      }
+
+      function makeBadge(text, kind) {
+        const b = document.createElement('span');
+        b.className = `badge ${kind}`;
+        b.textContent = text;
+        return b;
+      }
+
+      function hasActiveDownloads() {
+        return Object.values(progressMap).some(
+          (p) => p && (p.state === 'downloading' || p.state === 'starting' || p.state === 'queued')
+        );
+      }
+
+      function renderTimeline() {
+        timelineNav.innerHTML = '';
+        STEP_DEFS.forEach((s, idx) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 't-step';
+          const isDone = idx < currentIndex;
+          const isActive = idx === currentIndex;
+          if (isDone) btn.classList.add('done');
+          if (isActive) btn.classList.add('active');
+          btn.disabled = idx > maxReachedIndex || idx > currentIndex;
+
+          const circle = document.createElement('span');
+          circle.className = 't-circle';
+          circle.textContent = isDone ? '✓' : s.num;
+
+          const label = document.createElement('span');
+          label.textContent = s.label;
+
+          btn.appendChild(circle);
+          btn.appendChild(label);
+          if (isDone) {
+            btn.addEventListener('click', () => goToStep(idx));
+          }
+          timelineNav.appendChild(btn);
+        });
+      }
+
+      function goToStep(idx) {
+        currentIndex = idx;
+        if (idx > maxReachedIndex) maxReachedIndex = idx;
+
+        const isWelcome = idx === 0;
+        welcomeScreen.classList.toggle('active', isWelcome);
+        wizardShell.classList.toggle('active', !isWelcome);
+
+        if (!isWelcome) {
+          STEP_DEFS.slice(1).forEach((s, i) => {
+            document.getElementById(`screen-${s.id}`).classList.toggle('active', i + 1 === idx);
+          });
+          renderTimeline();
+        }
+
+        // Update footer buttons
+        backBtn.style.visibility = idx === 1 ? 'visible' : idx > 1 ? 'visible' : 'hidden';
+        if (idx === 1) {
+          nextBtn.textContent = 'Continue →';
+          nextBtn.disabled = !statusData;
+        } else if (idx === 2) {
+          nextBtn.textContent = 'Continue →';
+          nextBtn.disabled = !(
+            statusData?.mongodb?.status === 'ready' && statusData?.ollama?.status === 'ready'
+          );
+        } else if (idx === 3) {
+          const remaining = getRemainingDownloadModels();
+          nextBtn.textContent = remaining.length > 0 ? 'Download →' : 'Continue →';
+          nextBtn.disabled = !statusData;
+        } else if (idx === 4) {
+          const allDone = areSelectedDownloadsComplete();
+          nextBtn.textContent = 'Continue →';
+          nextBtn.disabled = !allDone;
+        } else if (idx === 5) {
+          nextBtn.textContent = 'Start using DocuMind →';
+          nextBtn.disabled = false;
+          renderFinish();
+        }
+
+        const skipped = (statusData?.models || [])
+          .filter((m) => !m.required && !selectedOptional.has(m.id) && !m.installed)
+          .map((m) => m.id);
+        window.documindDesktop?.setupSaveProgress?.({
+          currentStep: STEP_DEFS[idx].id,
+          skippedOptionalModels: skipped,
+        });
+      }
+
+      function getSelectedModels() {
+        return (statusData?.models || []).filter(
+          (m) => m.required || selectedOptional.has(m.id)
+        );
+      }
+
+      function getRemainingDownloadModels() {
+        return getSelectedModels().filter(
+          (m) => !m.installed && progressMap[m.id]?.state !== 'completed'
+        );
+      }
+
+      function areSelectedDownloadsComplete() {
+        return getSelectedModels().every(
+          (m) => m.installed || progressMap[m.id]?.state === 'completed'
+        );
+      }
+
+      function renderCheckTable(data) {
+        checkTable.innerHTML = '';
+        if (!data) {
+          const row = document.createElement('div');
+          row.className = 'check-row';
+          row.innerHTML =
+            '<span class="spinner"></span><span class="check-row__label">Scanning</span><span class="check-row__val">Inspecting your device and local services...</span>';
+          checkTable.appendChild(row);
+          return;
+        }
+
+        const rows = [
+          {
+            label: 'Operating system',
+            val: data.system.osLabel || `${data.system.platform}`,
+            badge: data.system.compatible ? ['Compatible', 'ready'] : ['Attention', 'warn'],
+          },
+          {
+            label: 'Processor & architecture',
+            val: `${data.system.cpuModel || data.system.arch} (${data.system.arch})`,
+            badge: ['Ready', 'ready'],
+          },
+          {
+            label: 'Installed memory',
+            val: `${fmtBytes(data.system.totalRamBytes)} total`,
+            badge: data.system.ramStatus === 'ready' ? ['Ready', 'ready'] : ['Low RAM', 'warn'],
+          },
+          {
+            label: 'Available storage',
+            val: data.system.freeDiskBytes ? `${fmtBytes(data.system.freeDiskBytes)} free` : 'Unknown',
+            badge: data.system.diskStatus === 'ready' ? ['Sufficient', 'ready'] : ['Low space', 'warn'],
+          },
+          {
+            label: 'Local database',
+            val: data.mongodb.status === 'ready' ? 'MongoDB connected' : data.mongodb.status === 'stopped' ? 'Installed · Stopped' : 'Not installed',
+            badge: data.mongodb.status === 'ready' ? ['Ready', 'ready'] : ['Required', 'err'],
+          },
+          {
+            label: 'AI engine',
+            val: data.ollama.status === 'ready' ? 'Ollama running' : data.ollama.status === 'stopped' ? 'Installed · Stopped' : 'Not installed',
+            badge: data.ollama.status === 'ready' ? ['Ready', 'ready'] : ['Required', 'err'],
+          },
+          {
+            label: 'AI models',
+            val: `${data.models.filter((m) => m.installed).length} of ${data.models.length} installed`,
+            badge: data.requiredReady ? ['Ready', 'ready'] : ['Required', 'err'],
+          },
+        ];
+
+        for (const r of rows) {
+          const el = document.createElement('div');
+          el.className = 'check-row';
+          const icon = document.createElement('span');
+          icon.className = 'check-row__icon';
+          icon.textContent = '•';
+          const label = document.createElement('span');
+          label.className = 'check-row__label';
+          label.textContent = r.label;
+          const val = document.createElement('span');
+          val.className = 'check-row__val';
+          val.textContent = r.val;
+          el.appendChild(icon);
+          el.appendChild(label);
+          el.appendChild(val);
+          el.appendChild(makeBadge(r.badge[0], r.badge[1]));
+          checkTable.appendChild(el);
+        }
+      }
+
+      function renderComponents(data) {
+        componentsStack.innerHTML = '';
+        if (!data) return;
+
+        const defs = [
+          {
+            id: 'mongodb',
+            name: 'MongoDB',
+            role: 'Local database',
+            desc: 'Stores your accounts, conversations and study materials.',
+            info: data.mongodb,
+          },
+          {
+            id: 'ollama',
+            name: 'Ollama',
+            role: 'Local AI engine',
+            desc: 'Runs AI models directly on your device.',
+            info: data.ollama,
+          },
+        ];
+
+        for (const d of defs) {
+          const card = document.createElement('div');
+          card.className = 'card';
+          const h = document.createElement('div');
+          h.className = 'card-h';
+
+          const left = document.createElement('div');
+          left.className = 'card-h__left';
+          const ic = document.createElement('div');
+          ic.className = 'card-icon';
+          ic.textContent = d.id === 'mongodb' ? 'DB' : 'AI';
+          ic.style.fontSize = '12px';
+          ic.style.fontWeight = '700';
+
+          const text = document.createElement('div');
+          const title = document.createElement('div');
+          title.className = 'card-title';
+          title.textContent = `${d.name} · ${d.role}`;
+          const sub = document.createElement('div');
+          sub.className = 'card-sub';
+          sub.textContent = d.desc;
+          const meta = document.createElement('div');
+          meta.className = 'card-meta';
+          meta.textContent = d.info.detail;
+          text.appendChild(title);
+          text.appendChild(sub);
+          text.appendChild(meta);
+          left.appendChild(ic);
+          left.appendChild(text);
+
+          const right = document.createElement('div');
+          right.className = 'card-h__right';
+
+          if (d.info.status === 'ready') {
+            right.appendChild(makeBadge('Ready ✓', 'ready'));
+          } else if (d.info.status === 'stopped') {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn btn--primary btn--sm';
+            btn.textContent = 'Start';
+            btn.onclick = async () => {
+              componentError.textContent = '';
+              btn.disabled = true;
+              btn.textContent = 'Starting...';
+              const res = await window.documindDesktop.setupStartComponent(d.id);
+              if (!res?.ok) componentError.textContent = res?.message || 'Could not start service.';
+              await refreshStatus();
+            };
+            right.appendChild(btn);
+          } else {
+            const installBtn = document.createElement('button');
+            installBtn.type = 'button';
+            installBtn.className = 'btn btn--primary btn--sm';
+            installBtn.textContent = 'Install';
+            installBtn.onclick = () => {
+              pendingInstallId = d.id;
+              document.getElementById('consentHeading').textContent = `Install ${d.name}?`;
+              document.getElementById('consentBody').textContent =
+                `DocuMind will install ${d.name} from its verified official vendor package via winget. Windows may prompt for administrator permission.`;
+              consentModal.classList.add('visible');
+            };
+            const dlBtn = document.createElement('button');
+            dlBtn.type = 'button';
+            dlBtn.className = 'btn btn--secondary btn--sm';
+            dlBtn.textContent = 'Official site';
+            dlBtn.onclick = () => window.documindDesktop.setupOpenDownloadPage(d.id);
+            right.appendChild(dlBtn);
+            right.appendChild(installBtn);
+          }
+
+          h.appendChild(left);
+          h.appendChild(right);
+          card.appendChild(h);
+          componentsStack.appendChild(card);
+        }
+      }
+
+      function renderModelSelection(data) {
+        modelsSelectStack.innerHTML = '';
+        if (!data) return;
+
+        for (const m of data.models) {
+          const isChecked = m.required || selectedOptional.has(m.id);
+          const card = document.createElement('div');
+          card.className = `card ${isChecked ? 'card--selected' : ''}`;
+
+          const h = document.createElement('div');
+          h.className = 'card-h';
+
+          const left = document.createElement('div');
+          left.className = 'card-h__left';
+
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.className = 'model-check';
+          cb.checked = isChecked;
+          cb.disabled = m.required;
+          cb.setAttribute('aria-label', `Select ${m.displayName}`);
+          cb.addEventListener('change', () => {
+            if (cb.checked) selectedOptional.add(m.id);
+            else selectedOptional.delete(m.id);
+            renderModelSelection(statusData);
+            if (currentIndex === 3) goToStep(3);
+          });
+
+          const text = document.createElement('div');
+          const title = document.createElement('div');
+          title.className = 'card-title';
+          title.textContent = m.displayName;
+          const sub = document.createElement('div');
+          sub.className = 'card-sub';
+          sub.textContent = m.purpose;
+          const meta = document.createElement('div');
+          meta.className = 'card-meta';
+          meta.textContent = `${m.id} · ~${m.approximateSizeLabel}`;
+          text.appendChild(title);
+          text.appendChild(sub);
+          text.appendChild(meta);
+
+          left.appendChild(cb);
+          left.appendChild(text);
+
+          const right = document.createElement('div');
+          right.className = 'card-h__right';
+          if (m.installed) {
+            right.appendChild(makeBadge('Installed ✓', 'ready'));
+          } else if (m.required) {
+            right.appendChild(makeBadge('Required', 'purple'));
+          } else {
+            right.appendChild(makeBadge('Optional', 'muted'));
+          }
+
+          h.appendChild(left);
+          h.appendChild(right);
+          card.appendChild(h);
+          modelsSelectStack.appendChild(card);
+        }
+
+        const remaining = getRemainingDownloadModels();
+        const totalEstBytes = remaining.reduce((sum, m) => sum + (m.approximateBytes || 0), 0);
+        const freeDisk = data.system.freeDiskBytes;
+
+        selectionSummary.innerHTML = '';
+        const items = [
+          ['Estimated download size', remaining.length ? fmtBytes(totalEstBytes) : '0 MB (all installed)'],
+          ['Available storage', freeDisk ? `${fmtBytes(freeDisk)} free` : 'Unknown'],
+          ['Selected capabilities', `${getSelectedModels().length} of ${data.models.length}`],
+        ];
+        for (const [k, v] of items) {
+          const box = document.createElement('div');
+          const sp = document.createElement('span');
+          sp.textContent = k;
+          const st = document.createElement('strong');
+          st.textContent = v;
+          box.appendChild(sp);
+          box.appendChild(st);
+          selectionSummary.appendChild(box);
+        }
+      }
+
+      function renderInstallScreen() {
+        installList.innerHTML = '';
+        const targets = downloadTargets.length ? downloadTargets : getSelectedModels();
+        let sumPct = 0;
+
+        for (const m of targets) {
+          const p = progressMap[m.id];
+          const isInstalled = m.installed || p?.state === 'completed';
+          const pct = isInstalled ? 100 : p?.percent || 0;
+          sumPct += pct;
+
+          const card = document.createElement('div');
+          card.className = 'card';
+
+          const h = document.createElement('div');
+          h.className = 'card-h';
+          h.style.marginBottom = '8px';
+
+          const title = document.createElement('span');
+          title.className = 'card-title';
+          title.textContent = m.displayName;
+
+          const stateLabel = isInstalled
+            ? ['Installed', 'ready']
+            : p?.state === 'downloading'
+              ? [`${pct}%`, 'purple']
+              : p?.state === 'starting' || p?.state === 'queued'
+                ? ['Waiting', 'muted']
+                : p?.state === 'error'
+                  ? ['Failed', 'err']
+                  : p?.state === 'cancelled'
+                    ? ['Cancelled', 'warn']
+                    : ['Waiting', 'muted'];
+
+          const right = document.createElement('div');
+          right.className = 'card-h__right';
+          right.appendChild(makeBadge(stateLabel[0], stateLabel[1]));
+
+          if (p?.state === 'downloading' || p?.state === 'starting' || p?.state === 'queued') {
+            const cBtn = document.createElement('button');
+            cBtn.type = 'button';
+            cBtn.className = 'btn btn--secondary btn--sm';
+            cBtn.textContent = 'Cancel';
+            cBtn.onclick = () => window.documindDesktop.setupCancelModel(m.id);
+            right.appendChild(cBtn);
+          } else if (p?.state === 'error' || p?.state === 'cancelled') {
+            const rBtn = document.createElement('button');
+            rBtn.type = 'button';
+            rBtn.className = 'btn btn--primary btn--sm';
+            rBtn.textContent = 'Retry';
+            rBtn.onclick = () => {
+              installError.textContent = '';
+              window.documindDesktop.setupDownloadModel(m.id);
+            };
+            right.appendChild(rBtn);
+          }
+
+          h.appendChild(title);
+          h.appendChild(right);
+          card.appendChild(h);
+
+          const track = document.createElement('div');
+          track.className = 'progress-track';
+          const fill = document.createElement('div');
+          fill.className = 'progress-fill';
+          fill.style.width = `${pct}%`;
+          track.appendChild(fill);
+          card.appendChild(track);
+
+          const meta = document.createElement('div');
+          meta.className = 'progress-meta';
+          const leftText = isInstalled
+            ? 'Verified and ready'
+            : p?.statusText || 'Waiting to start';
+          const rightParts = [];
+          if (p?.totalBytes > 0 && !isInstalled) {
+            rightParts.push(`${fmtBytes(p.completedBytes)} of ${fmtBytes(p.totalBytes)}`);
+          }
+          if (p?.speedBytesPerSec > 0 && !isInstalled) {
+            rightParts.push(`${fmtBytes(p.speedBytesPerSec)}/s`);
+          }
+          if (p?.etaSeconds && !isInstalled) {
+            rightParts.push(fmtEta(p.etaSeconds));
+          }
+          const s1 = document.createElement('span');
+          s1.textContent = leftText;
+          const s2 = document.createElement('span');
+          s2.textContent = rightParts.join(' · ');
+          meta.appendChild(s1);
+          meta.appendChild(s2);
+          card.appendChild(meta);
+
+          installList.appendChild(card);
+        }
+
+        const avgPct = targets.length ? Math.round(sumPct / targets.length) : 100;
+        overallPct.textContent = `${avgPct}%`;
+        overallFill.style.width = `${avgPct}%`;
+        techLog.textContent = techLines.length ? techLines.slice(-12).join('\n') : 'No activity yet.';
+      }
+
+      function renderFinish() {
+        finishList.innerHTML = '';
+        const vision = (statusData?.models || []).find((m) => !m.required);
+        const visionReady =
+          vision && (vision.installed || progressMap[vision.id]?.state === 'completed');
+
+        const rows = [
+          ['Local database (MongoDB)', statusData?.mongodb?.status === 'ready' ? ['Ready', 'ready'] : ['Pending', 'warn']],
+          ['AI engine (Ollama)', statusData?.ollama?.status === 'ready' ? ['Ready', 'ready'] : ['Pending', 'warn']],
+          ['DocuMind Chat', ['Ready', 'ready']],
+          ['Document Understanding', ['Ready', 'ready']],
+          ['Image Understanding', visionReady ? ['Ready', 'ready'] : ['Skipped', 'muted']],
+        ];
+        for (const [label, b] of rows) {
+          const li = document.createElement('li');
+          const sp = document.createElement('span');
+          sp.textContent = label;
+          li.appendChild(sp);
+          li.appendChild(makeBadge(b[0], b[1]));
+          finishList.appendChild(li);
+        }
+      }
+
+      async function refreshStatus() {
+        renderCheckTable(null);
+        statusData = await window.documindDesktop.setupCheckDependencies(false);
+        renderCheckTable(statusData);
+        renderComponents(statusData);
+        renderModelSelection(statusData);
+        if (currentIndex === 4) renderInstallScreen();
+        goToStep(currentIndex);
+      }
+
+      // Controls
+      document.getElementById('getStartedBtn').addEventListener('click', async () => {
+        goToStep(1);
+        await refreshStatus();
+      });
+
+      document.getElementById('welcomeCancelBtn').addEventListener('click', () => {
+        window.documindDesktop?.setupExit?.();
+      });
+
+      document.getElementById('recheckBtn').addEventListener('click', refreshStatus);
+
+      backBtn.addEventListener('click', () => {
+        if (currentIndex > 0) goToStep(currentIndex - 1);
+      });
+
+      nextBtn.addEventListener('click', async () => {
+        if (currentIndex === 3) {
+          const remaining = getRemainingDownloadModels();
+          if (remaining.length > 0) {
+            downloadTargets = getSelectedModels();
+            installError.textContent = '';
+            goToStep(4);
+            renderInstallScreen();
+            for (const m of remaining) {
+              window.documindDesktop.setupDownloadModel(m.id);
+            }
+            return;
+          }
+          goToStep(5);
+          return;
+        }
+        if (currentIndex === 5) {
+          const skipped = (statusData?.models || [])
+            .filter((m) => !m.required && !selectedOptional.has(m.id) && !m.installed)
+            .map((m) => m.id);
+          await window.documindDesktop.setupComplete({ skippedOptionalModels: skipped });
+          return;
+        }
+        goToStep(currentIndex + 1);
+      });
+
+      // Consent dialog
+      document.getElementById('consentCancelBtn').addEventListener('click', () => {
+        pendingInstallId = null;
+        consentModal.classList.remove('visible');
+      });
+      document.getElementById('consentApproveBtn').addEventListener('click', async () => {
+        const id = pendingInstallId;
+        pendingInstallId = null;
+        consentModal.classList.remove('visible');
+        if (!id) return;
+        componentError.textContent = '';
+        const res = await window.documindDesktop.setupInstallComponent(id);
+        if (!res?.ok) componentError.textContent = res?.message || 'Installation failed.';
+        await refreshStatus();
+      });
+
+      // Exit confirmation dialog
+      document.getElementById('exitContinueBtn').addEventListener('click', () => {
+        exitModal.classList.remove('visible');
+      });
+      document.getElementById('exitConfirmBtn').addEventListener('click', () => {
+        window.documindDesktop?.setupExit?.();
+      });
+
+      // Escape dismisses dialogs; Enter never auto-approves privileged consent dialog
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          if (consentModal.classList.contains('visible')) {
+            pendingInstallId = null;
+            consentModal.classList.remove('visible');
+          } else if (exitModal.classList.contains('visible')) {
+            exitModal.classList.remove('visible');
+          } else if (hasActiveDownloads()) {
+            exitModal.classList.add('visible');
+          }
+        }
+      });
+
+      window.documindDesktop?.onModelDownloadProgress?.((evt) => {
+        if (!evt?.modelId) return;
+        progressMap[evt.modelId] = evt;
+        techLines.push(`[${new Date().toLocaleTimeString()}] ${evt.modelId}: ${evt.state} ${evt.percent ?? 0}% (${evt.statusText || ''})`);
+        if (evt.state === 'error') {
+          installError.textContent = evt.statusText || 'A download failed.';
+        }
+        if (evt.state === 'completed' && statusData?.models) {
+          const target = statusData.models.find((m) => m.id === evt.modelId);
+          if (target) target.installed = true;
+        }
+        if (currentIndex === 4) {
+          renderInstallScreen();
+          goToStep(4);
+        }
+      });
+
+      // Initialize assets & version
+      window.documindDesktop?.setupGetInit?.().then((init) => {
+        if (init?.appVersion) {
+          document.getElementById('appVersionLabel').textContent = `DocuMind v${init.appVersion}`;
+        }
+        if (init?.logoUrl) {
+          document.getElementById('welcomeLogo').src = init.logoUrl;
+          document.getElementById('sidebarLogo').src = init.logoUrl;
+        }
+        if (init?.artworkUrl) {
+          document.getElementById('welcomeArtwork').src = init.artworkUrl;
+        }
+      });
+    </script>
+  </body>
+</html>

@@ -11,7 +11,11 @@
     "electron/main.cjs",
     "electron/preload.cjs",
     "electron/productionConfig.cjs",
+    "electron/setupState.cjs",
+    "electron/dependencyManager.cjs",
+    "electron/modelDownloadManager.cjs",
     "electron/startup.html",
+    "electron/setup.html",
     "electron/assets/**",
     "logo.png",
     "package.json"

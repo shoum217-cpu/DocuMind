@@ -16,6 +16,21 @@ const {
   validateAndSanitizeEnv,
   buildProductionBackendEnv,
 } = require('./productionConfig.cjs');
+const {
+  SETUP_VERSION,
+  OFFICIAL_COMPONENTS,
+  ALLOWED_COMPONENT_IDS,
+  ALLOWED_MODEL_IDS,
+  loadSetupState,
+  saveSetupState,
+} = require('./setupState.cjs');
+const {
+  createPreviewDetector,
+  detectDependencies,
+  startAllowedService,
+  installAllowedComponentViaWinget,
+} = require('./dependencyManager.cjs');
+const { createModelDownloadManager } = require('./modelDownloadManager.cjs');
 
 const MIN_ZOOM_FACTOR = 0.67;
 const MAX_ZOOM_FACTOR = 2.0;
@@ -23,6 +38,10 @@ const MAX_ZOOM_FACTOR = 2.0;
 const APP_BOOT_TIME_MS = Date.now();
 const APP_NAME = 'DocuMind';
 const IS_PACKAGED = app.isPackaged;
+const IS_SETUP_PREVIEW =
+  !IS_PACKAGED &&
+  (process.argv.includes('--setup-preview') ||
+    process.env.DOCUMIND_SETUP_PREVIEW === 'true');
 const ALLOWED_DEV_ORIGINS = new Set([
   'http://localhost:5173',
   'http://127.0.0.1:5173',
@@ -45,6 +64,8 @@ function resolveValidatedDevUrl() {
 const TARGET_DEV_URL = resolveValidatedDevUrl();
 const STARTUP_HTML_PATH = path.join(__dirname, 'startup.html');
 const STARTUP_HTML_URL = pathToFileURL(STARTUP_HTML_PATH).href;
+const SETUP_HTML_PATH = path.join(__dirname, 'setup.html');
+const SETUP_HTML_URL = pathToFileURL(SETUP_HTML_PATH).href;
 const ICON_PATH = IS_PACKAGED
   ? path.join(process.resourcesPath, 'logo.png')
   : path.resolve(__dirname, '../logo.png');
@@ -67,6 +88,8 @@ let backendUrl = null;
 let activeOrigin = IS_PACKAGED ? null : new URL(TARGET_DEV_URL).origin;
 let isQuitting = false;
 let isStartingUp = false;
+let previewDetector = null;
+let modelDownloader = null;
 
 function logMain(level, message) {
   if (prodPaths?.mainLogFile) {
@@ -85,6 +108,49 @@ function isStartupSender(event) {
   } catch {
     return false;
   }
+}
+
+function isSetupSender(event) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (event.sender !== mainWindow.webContents) return false;
+  try {
+    const senderUrl = event.senderFrame?.url || event.sender.getURL();
+    return senderUrl === SETUP_HTML_URL;
+  } catch {
+    return false;
+  }
+}
+
+function isSetupOrWorkspaceSender(event) {
+  return isSetupSender(event) || isTrustedSender(event);
+}
+
+function getSetupUserDataPath() {
+  return prodPaths?.root || app.getPath('userData');
+}
+
+function ensureModelDownloader() {
+  if (modelDownloader) return modelDownloader;
+  modelDownloader = createModelDownloadManager({
+    userDataPath: getSetupUserDataPath(),
+    previewDetector: IS_SETUP_PREVIEW ? previewDetector : null,
+    onProgress: (payload) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('documind:model-download-progress', payload);
+      }
+    },
+  });
+  return modelDownloader;
+}
+
+const SETUP_ARTWORK_PATH = path.join(__dirname, 'assets', 'auth-artwork.png');
+
+function openSetupWizard() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  applyWindowMode(mainWindow, 'setup');
+  mainWindow.loadFile(SETUP_HTML_PATH).catch((err) => {
+    logMain('ERROR', `Failed to load setup wizard: ${err?.message || err}`);
+  });
 }
 
 function isTrustedSender(event) {
@@ -167,6 +233,152 @@ function registerDesktopIpcHandlers() {
   ipcMain.handle('documind:startup-open-logs', async (event) => {
     if (!IS_PACKAGED || !isStartupSender(event) || !prodPaths?.logsDir) return false;
     await shell.openPath(prodPaths.logsDir);
+    return true;
+  });
+
+  // Setup Wizard & System/AI Models IPC handlers (strictly allowlisted)
+  ipcMain.handle('documind:setup-get-init', (event) => {
+    if (!isSetupOrWorkspaceSender(event)) return null;
+    const logoUrl = fs.existsSync(ICON_PATH) ? pathToFileURL(ICON_PATH).href : null;
+    const artworkUrl = fs.existsSync(SETUP_ARTWORK_PATH)
+      ? pathToFileURL(SETUP_ARTWORK_PATH).href
+      : null;
+    const state = loadSetupState(getSetupUserDataPath(), { preview: IS_SETUP_PREVIEW });
+    return {
+      preview: IS_SETUP_PREVIEW,
+      appVersion: app.getVersion(),
+      logoUrl,
+      artworkUrl,
+      state,
+    };
+  });
+
+  ipcMain.handle('documind:setup-check-dependencies', async (event, includeInternet) => {
+    if (!isSetupOrWorkspaceSender(event)) return null;
+    if (IS_SETUP_PREVIEW && previewDetector) {
+      return previewDetector.detect({ includeInternet: Boolean(includeInternet) });
+    }
+    return detectDependencies({
+      userDataPath: getSetupUserDataPath(),
+      includeInternet: Boolean(includeInternet),
+    });
+  });
+
+  ipcMain.handle('documind:setup-start-component', async (event, componentId) => {
+    if (!isSetupOrWorkspaceSender(event) || typeof componentId !== 'string' || !ALLOWED_COMPONENT_IDS.has(componentId)) {
+      return { ok: false, message: 'Unsupported component.' };
+    }
+    if (IS_SETUP_PREVIEW && previewDetector) {
+      return previewDetector.startComponent(componentId);
+    }
+    return startAllowedService(componentId);
+  });
+
+  ipcMain.handle('documind:setup-install-component', async (event, componentId) => {
+    if (!isSetupOrWorkspaceSender(event) || typeof componentId !== 'string' || !ALLOWED_COMPONENT_IDS.has(componentId)) {
+      return { ok: false, message: 'Unsupported component.' };
+    }
+    if (IS_SETUP_PREVIEW && previewDetector) {
+      return previewDetector.installComponent(componentId);
+    }
+    return installAllowedComponentViaWinget(componentId);
+  });
+
+  ipcMain.handle('documind:setup-open-download-page', async (event, componentId) => {
+    if (!isSetupOrWorkspaceSender(event) || typeof componentId !== 'string' || !ALLOWED_COMPONENT_IDS.has(componentId)) {
+      return false;
+    }
+    const target = OFFICIAL_COMPONENTS[componentId]?.officialDownloadUrl;
+    if (!target) return false;
+    await shell.openExternal(target);
+    return true;
+  });
+
+  ipcMain.handle('documind:setup-download-model', (event, modelId) => {
+    if (!isSetupOrWorkspaceSender(event) || typeof modelId !== 'string' || !ALLOWED_MODEL_IDS.has(modelId)) {
+      return { ok: false, message: 'Model is not allowed.' };
+    }
+    return ensureModelDownloader().enqueueDownload(modelId);
+  });
+
+  ipcMain.handle('documind:setup-cancel-model', (event, modelId) => {
+    if (!isSetupOrWorkspaceSender(event) || typeof modelId !== 'string' || !ALLOWED_MODEL_IDS.has(modelId)) {
+      return { ok: false, cancelled: false };
+    }
+    return ensureModelDownloader().cancelDownload(modelId);
+  });
+
+  ipcMain.handle('documind:setup-save-progress', (event, partial) => {
+    if (!isSetupOrWorkspaceSender(event) || !partial || typeof partial !== 'object') {
+      return null;
+    }
+    return saveSetupState(
+      getSetupUserDataPath(),
+      {
+        currentStep: partial.currentStep,
+        skippedOptionalModels: partial.skippedOptionalModels,
+        pendingDownloads: partial.pendingDownloads,
+        lastCheckedAt: new Date().toISOString(),
+      },
+      { preview: IS_SETUP_PREVIEW }
+    );
+  });
+
+  ipcMain.handle('documind:setup-exit', (event) => {
+    if (!isSetupSender(event)) return false;
+    if (modelDownloader) {
+      const activeId = modelDownloader.getActiveModelId();
+      if (activeId) modelDownloader.cancelDownload(activeId);
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.close();
+    }
+    return true;
+  });
+
+  ipcMain.handle('documind:setup-complete', async (event, options) => {
+    if (!isSetupSender(event)) return false;
+    if (IS_SETUP_PREVIEW) {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.close();
+      }
+      return true;
+    }
+    saveSetupState(getSetupUserDataPath(), {
+      setupVersion: SETUP_VERSION,
+      completed: true,
+      completedAt: new Date().toISOString(),
+      currentStep: 'complete',
+      skippedOptionalModels: Array.isArray(options?.skippedOptionalModels)
+        ? options.skippedOptionalModels
+        : [],
+      pendingDownloads: [],
+    });
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      applyWindowMode(mainWindow, 'app');
+    }
+    if (IS_PACKAGED && mainWindow && !mainWindow.isDestroyed()) {
+      await mainWindow.loadFile(STARTUP_HTML_PATH);
+      runProductionStartup().catch((err) => {
+        logMain('ERROR', `Startup after setup failed: ${err?.message || err}`);
+      });
+    } else if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.loadURL(TARGET_DEV_URL).catch(() => {});
+    }
+    return true;
+  });
+
+  ipcMain.handle('documind:setup-open-logs', async (event) => {
+    if (!isSetupOrWorkspaceSender(event)) return false;
+    const logsDir = prodPaths?.logsDir || path.join(getSetupUserDataPath(), 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    await shell.openPath(logsDir);
+    return true;
+  });
+
+  ipcMain.handle('documind:system-open-setup-wizard', (event) => {
+    if (!isTrustedSender(event)) return false;
+    openSetupWizard();
     return true;
   });
 }
@@ -281,8 +493,35 @@ function getWindowDimensions() {
   return { width, height, minWidth, minHeight };
 }
 
+function getSetupWindowDimensions() {
+  const { workAreaSize } = screen.getPrimaryDisplay();
+  const width = Math.min(960, workAreaSize.width);
+  const height = Math.min(640, workAreaSize.height);
+  const minWidth = Math.min(800, workAreaSize.width);
+  const minHeight = Math.min(560, workAreaSize.height);
+  return { width, height, minWidth, minHeight };
+}
+
+function applyWindowMode(win, mode) {
+  if (!win || win.isDestroyed()) return;
+  if (mode === 'setup') {
+    const dims = getSetupWindowDimensions();
+    win.setTitle('DocuMind Setup');
+    win.setMinimumSize(dims.minWidth, dims.minHeight);
+    win.setSize(dims.width, dims.height);
+    win.center();
+  } else {
+    const dims = getWindowDimensions();
+    win.setTitle(APP_NAME);
+    win.setMinimumSize(dims.minWidth, dims.minHeight);
+    win.setSize(dims.width, dims.height);
+    win.center();
+  }
+}
+
 function openWorkspaceUrl(targetUrl) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  applyWindowMode(mainWindow, 'app');
   activeOrigin = new URL(targetUrl).origin;
   mainWindow.loadURL(targetUrl).catch((err) => {
     logMain('ERROR', `Failed to load workspace URL: ${err?.message || err}`);
@@ -657,6 +896,9 @@ function createMainWindow() {
   // Restrict main-frame navigation strictly to our local origin (and startup file in production)
   win.webContents.on('will-navigate', (event, navigationUrl) => {
     try {
+      if (navigationUrl === SETUP_HTML_URL) {
+        return;
+      }
       if (IS_PACKAGED && navigationUrl === STARTUP_HTML_URL) {
         return;
       }
@@ -719,15 +961,46 @@ function createMainWindow() {
 
   mainWindow = win;
 
-  if (IS_PACKAGED) {
-    win
-      .loadFile(STARTUP_HTML_PATH)
-      .then(() => {
-        runProductionStartup();
-      })
-      .catch((err) => {
-        logMain('ERROR', `Failed to load startup screen: ${err?.message || err}`);
-      });
+  if (IS_SETUP_PREVIEW) {
+    previewDetector = createPreviewDetector();
+    applyWindowMode(win, 'setup');
+    win.loadFile(SETUP_HTML_PATH).catch((err) => {
+      logMain('ERROR', `Failed to load setup preview: ${err?.message || err}`);
+    });
+  } else if (IS_PACKAGED) {
+    const setupState = loadSetupState(prodPaths.root);
+    if (setupState.completed && setupState.setupVersion === SETUP_VERSION) {
+      // Fast-path: bypass setup wizard completely on configured installs
+      win
+        .loadFile(STARTUP_HTML_PATH)
+        .then(() => {
+          runProductionStartup();
+        })
+        .catch((err) => {
+          logMain('ERROR', `Failed to load startup screen: ${err?.message || err}`);
+        });
+    } else {
+      // First launch: silently bypass setup if all required local deps are already ready
+      detectDependencies({ userDataPath: prodPaths.root, includeInternet: false })
+        .then((deps) => {
+          if (deps.allRequiredReady) {
+            saveSetupState(prodPaths.root, {
+              setupVersion: SETUP_VERSION,
+              completed: true,
+              completedAt: new Date().toISOString(),
+              currentStep: 'complete',
+              lastCheckedAt: deps.checkedAt,
+            });
+            return win.loadFile(STARTUP_HTML_PATH).then(() => runProductionStartup());
+          }
+          applyWindowMode(win, 'setup');
+          return win.loadFile(SETUP_HTML_PATH);
+        })
+        .catch(() => {
+          applyWindowMode(win, 'setup');
+          return win.loadFile(SETUP_HTML_PATH).catch(() => {});
+        });
+    }
   } else {
     win.loadURL(TARGET_DEV_URL).catch(() => {});
   }

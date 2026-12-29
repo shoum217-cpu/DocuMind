@@ -11,6 +11,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "desktop:dev": "node electron/dev-launcher.cjs",
+    "desktop:setup-preview": "electron . --setup-preview",
     "desktop:frontend": "vite --host 127.0.0.1 --port 5173 --strictPort",
     "desktop:backend": "npm --prefix server start",
     "desktop:electron": "wait-on -t 30000 http-get://localhost:5000/api/health http-get://localhost:5173 && electron .",

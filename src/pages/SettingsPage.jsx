@@ -16,13 +16,16 @@ import {
   Check,
   Camera,
   Keyboard,
+  HardDriveDownload,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { isElectronEnvironment } from '../config/keyboardShortcuts';
 import Avatar from '../components/profile/Avatar';
 import KeyboardShortcuts from '../components/settings/KeyboardShortcuts';
+import SystemModels from '../components/settings/SystemModels';
 import './SettingsPage.css';
 
-const SETTINGS_CATEGORIES = [
+const BASE_SETTINGS_CATEGORIES = [
   { id: 'profile', label: 'Profile', icon: User },
   { id: 'appearance', label: 'Appearance', icon: Palette },
   { id: 'study', label: 'Study Preferences', icon: BookOpen },
@@ -32,6 +35,13 @@ const SETTINGS_CATEGORIES = [
   { id: 'accessibility', label: 'Accessibility', icon: Eye },
   { id: 'shortcuts', label: 'Keyboard Shortcuts', icon: Keyboard },
 ];
+
+const SETTINGS_CATEGORIES = isElectronEnvironment()
+  ? [
+      ...BASE_SETTINGS_CATEGORIES,
+      { id: 'system-models', label: 'System & AI Models', icon: HardDriveDownload },
+    ]
+  : BASE_SETTINGS_CATEGORIES;
 
 const THEME_OPTIONS = [
   {
@@ -867,6 +877,15 @@ export default function SettingsPage({
               onZoomOut={onZoomOut}
               onZoomReset={onZoomReset}
             />
+          )}
+
+          {isElectronEnvironment() && activeCategory === 'system-models' && (
+            <section
+              className="settings__card"
+              aria-labelledby="cat-system-models"
+            >
+              <SystemModels />
+            </section>
           )}
         </div>
       </div>
