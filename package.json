@@ -1,7 +1,7 @@
 {
   "name": "documind-study-workspace",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0-rc.1",
   "author": "Shoumil Mandal",
   "description": "DocuMind — Offline AI-powered study workspace",
   "main": "electron/main.cjs",
