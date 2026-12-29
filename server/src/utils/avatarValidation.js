@@ -1,7 +1,6 @@
 const crypto = require("crypto");
 const path = require("path");
-
-const AVATARS_DIR = path.resolve(__dirname, "../../uploads/avatars");
+const { AVATARS_DIR } = require("../config/paths");
 
 const MAX_SOURCE_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 const MAX_PROCESSED_FILE_BYTES = 2 * 1024 * 1024; // 2 MB

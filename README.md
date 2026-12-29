@@ -4,6 +4,8 @@
 
 DocuMind is a local AI study assistant for students that runs either in the browser (Vite) or as an Electron desktop app from the same codebase. Upload lecture slides, textbook chapters or notes exported as searchable PDFs—and attach images for visual analysis—then ask questions, review explanations and turn the material into study aids. After setup and model downloads, DocuMind can run offline when MongoDB and Ollama are both running on your machine.
 
+> **Branch overview:** This is the **`feature/desktop-app`** (Electron desktop development) branch. For the browser-only app use `main`, and for production Windows packaging use `feature/desktop-packaging`.
+
 [Quick start](#quick-start) · [First study session](#first-study-session) · [Architecture](#architecture) · [Code map](#code-map) · [API](#api) · [Performance](#performance) · [Data and backups](#data-and-backups) · [Troubleshooting](#troubleshooting)
 
 ## What you can do
@@ -73,7 +75,7 @@ EMBEDDING_MODEL=nomic-embed-text
 AI_PRELOAD=true
 JWT_SECRET=replace_with_generated_value
 JWT_EXPIRES_IN=30d
-MONGO_URI=mongodb://127.0.0.1:27017/documind
+MONGO_URI=mongodb://127.0.0.1:27017/DocuMind
 ```
 
 `MONGO_URI` is the database setting read by the server. If you already have a local DocuMind database, keep its existing URI. Both JWT settings are required at startup.

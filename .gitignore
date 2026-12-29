@@ -28,6 +28,9 @@ server/uploads/
 server/backups/
 server/temp/
 server/logs/
+server/config/
+uploads/
+runtime.json
 
 # ==========================================
 # Local database files
