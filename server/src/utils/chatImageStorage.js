@@ -2,10 +2,7 @@ const crypto = require("crypto");
 const fs = require("fs/promises");
 const path = require("path");
 const { validateImageBuffer, ALLOWED_MIME_TYPES } = require("./avatarValidation");
-
-const CHAT_IMAGES_DIR = process.env.CHAT_IMAGES_DIR
-    ? path.resolve(process.env.CHAT_IMAGES_DIR)
-    : path.resolve(__dirname, "../../uploads/images");
+const { CHAT_IMAGES_DIR } = require("../config/paths");
 
 const MAX_IMAGES_PER_MESSAGE = 4;
 const MAX_IMAGE_FILE_BYTES = 10 * 1024 * 1024; // 10 MB per image

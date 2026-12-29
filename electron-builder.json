@@ -1,0 +1,76 @@
+{
+  "$schema": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/scheme.json",
+  "appId": "com.shoumil.documind",
+  "productName": "DocuMind",
+  "copyright": "Copyright © 2026 Shoumil Mandal",
+  "asar": true,
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "electron/main.cjs",
+    "electron/preload.cjs",
+    "electron/productionConfig.cjs",
+    "electron/startup.html",
+    "electron/assets/**",
+    "logo.png",
+    "package.json"
+  ],
+  "extraResources": [
+    {
+      "from": "dist",
+      "to": "dist",
+      "filter": [
+        "**/*"
+      ]
+    },
+    {
+      "from": "logo.png",
+      "to": "logo.png"
+    },
+    {
+      "from": "server",
+      "to": "server",
+      "filter": [
+        "package.json",
+        "src/**/*",
+        "!**/.env",
+        "!**/.env.*",
+        "!uploads/**",
+        "!logs/**",
+        "!backups/**",
+        "!temp/**"
+      ]
+    },
+    {
+      "from": "server/node_modules",
+      "to": "server/node_modules",
+      "filter": [
+        "**/*",
+        "!nodemon/**",
+        "!.bin/nodemon*"
+      ]
+    }
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      }
+    ],
+    "icon": "electron/assets/icon.ico"
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "DocuMind",
+    "uninstallDisplayName": "DocuMind",
+    "artifactName": "DocuMind-Setup.exe"
+  }
+}

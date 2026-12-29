@@ -1,4 +1,21 @@
-export const API_BASE_URL = 'http://localhost:5000';
+function resolveDefaultApiBaseUrl() {
+  if (typeof window !== 'undefined' && window.location) {
+    const { protocol, port, origin } = window.location;
+    // In production Electron (served from loopback Express on a dynamic port),
+    // the frontend and backend share the exact same origin.
+    // Only fall back to localhost:5000 during Vite dev (5173) / preview (4173).
+    if (
+      (protocol === 'http:' || protocol === 'https:') &&
+      port !== '5173' &&
+      port !== '4173'
+    ) {
+      return origin;
+    }
+  }
+  return 'http://localhost:5000';
+}
+
+export const API_BASE_URL = resolveDefaultApiBaseUrl();
 
 let getTokenFn = () => null;
 let onUnauthorizedFn = () => {};

@@ -1,11 +1,35 @@
-require("dotenv").config();
+const SERVER_ENTRY_TIME_MS = Date.now();
+
+if (process.env.DOCUMIND_PACKAGED !== "true") {
+    require("dotenv").config();
+}
+const {
+    IS_PACKAGED,
+    DOCUMENTS_DIR,
+    ensureDataDirectories,
+    isStrictlyInsideDir,
+    resolveDocumentPath,
+    toStoredDocumentPath
+} = require("./config/paths");
+
+if (IS_PACKAGED) {
+    process.env.OLLAMA_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434";
+    process.env.LLM_MODEL = process.env.LLM_MODEL || "qwen3:4b-instruct-2507-q4_K_M";
+    process.env.EMBEDDING_MODEL = process.env.EMBEDDING_MODEL || "nomic-embed-text";
+    process.env.VISION_MODEL = process.env.VISION_MODEL || "qwen2.5vl:3b";
+    process.env.MONGO_URI = process.env.MONGO_URI || "mongodb://127.0.0.1:27017/DocuMind";
+    process.env.JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "30d";
+}
+
 if (!process.env.JWT_SECRET) {
-    throw new Error("JWT_SECRET is missing from .env");
+    throw new Error("JWT_SECRET is missing from configuration");
 }
 
 if (!process.env.JWT_EXPIRES_IN) {
     throw new Error("JWT_EXPIRES_IN is missing from .env");
 }
+
+ensureDataDirectories();
 const answerQuestion = require("./utils/answerQuestion");
 const { streamAnswerQuestion } = answerQuestion;
 const handleIdentityQuestion = require("./utils/handleIdentityQuestion");
@@ -157,7 +181,8 @@ const app = express();
 
 const storage = multer.diskStorage({
     destination: (req, file, cb) => {
-        cb(null, path.join(__dirname, "../uploads"));
+        ensureDataDirectories();
+        cb(null, DOCUMENTS_DIR);
     },
 
     filename: (req, file, cb) => {
@@ -237,12 +262,152 @@ const safeDeleteAvatarFiles = async (filenames) => {
     }
 };
 
-app.use(cors());
+const activeAllowedOrigins = new Set();
+
+app.use(
+    cors(
+        IS_PACKAGED
+            ? {
+                  origin: (origin, callback) => {
+                      if (!origin || activeAllowedOrigins.has(origin)) {
+                          callback(null, true);
+                          return;
+                      }
+                      callback(new Error("CORS origin denied"));
+                  },
+                  credentials: false
+              }
+            : undefined
+    )
+);
 app.use(express.json());
 
-app.get("/", (req, res) => {
-    res.send("DocuMind Backend is running!");
+function modelTagMatches(installedName, requiredTag) {
+    if (!installedName || !requiredTag) return false;
+    const a = String(installedName).trim().toLowerCase();
+    const b = String(requiredTag).trim().toLowerCase();
+    if (a === b) return true;
+    const aBase = a.endsWith(":latest") ? a.slice(0, -7) : a;
+    const bBase = b.endsWith(":latest") ? b.slice(0, -7) : b;
+    return aBase === bBase;
+}
+
+async function checkDependencies() {
+    const dbConnected = mongoose.connection.readyState === 1;
+    const ollamaUrl = (process.env.OLLAMA_URL || "http://127.0.0.1:11434").replace(/\/+$/, "");
+    const llmModel = (process.env.LLM_MODEL || "qwen3:4b-instruct-2507-q4_K_M").trim();
+    const embeddingModel = (process.env.EMBEDDING_MODEL || "nomic-embed-text").trim();
+    const visionModel = (process.env.VISION_MODEL || "qwen2.5vl:3b").trim();
+
+    let ollamaReachable = false;
+    let installedModels = [];
+
+    try {
+        const ollamaResponse = await fetch(`${ollamaUrl}/api/tags`, {
+            signal: AbortSignal.timeout(2500)
+        });
+        if (ollamaResponse.ok) {
+            ollamaReachable = true;
+            const data = await ollamaResponse.json().catch(() => ({}));
+            installedModels = Array.isArray(data.models)
+                ? data.models.map((m) => m?.name || m?.model).filter(Boolean)
+                : [];
+        }
+    } catch {
+        ollamaReachable = false;
+    }
+
+    const llmAvailable = ollamaReachable && installedModels.some((m) => modelTagMatches(m, llmModel));
+    const embeddingAvailable =
+        ollamaReachable && installedModels.some((m) => modelTagMatches(m, embeddingModel));
+    const visionAvailable =
+        ollamaReachable && installedModels.some((m) => modelTagMatches(m, visionModel));
+
+    const missingRequired = [];
+    if (!dbConnected) missingRequired.push("mongodb");
+    if (!ollamaReachable) {
+        missingRequired.push("ollama");
+    } else {
+        if (!llmAvailable) missingRequired.push(`model:${llmModel}`);
+        if (!embeddingAvailable) missingRequired.push(`model:${embeddingModel}`);
+    }
+
+    const missingOptional = [];
+    if (ollamaReachable && !visionAvailable) {
+        missingOptional.push(`model:${visionModel}`);
+    }
+
+    return {
+        ready: missingRequired.length === 0,
+        database: {
+            connected: dbConnected
+        },
+        ollama: {
+            reachable: ollamaReachable
+        },
+        models: {
+            llm: { name: llmModel, available: llmAvailable, required: true },
+            embedding: { name: embeddingModel, available: embeddingAvailable, required: true },
+            vision: { name: visionModel, available: visionAvailable, required: false }
+        },
+        missingRequired,
+        missingOptional
+    };
+}
+
+app.get("/api/ready", (_req, res) => {
+    const dbConnected = mongoose.connection.readyState === 1;
+    res.status(dbConnected ? 200 : 503).json({
+        ready: dbConnected,
+        database: {
+            connected: dbConnected,
+            name: dbConnected ? mongoose.connection.name : null
+        },
+        uptimeMs: Date.now() - SERVER_ENTRY_TIME_MS
+    });
 });
+
+app.get("/api/system/dependencies", async (_req, res) => {
+    try {
+        const status = await checkDependencies();
+        res.status(200).json(status);
+    } catch (error) {
+        res.status(500).json({
+            ready: false,
+            error: "Failed to check local dependencies."
+        });
+    }
+});
+
+app.post("/api/system/retry-db", async (_req, res) => {
+    try {
+        if (mongoose.connection.readyState === 1) {
+            return res.status(200).json({ connected: true });
+        }
+        const result = await connectDB({ allowFailure: true, serverSelectionTimeoutMS: 3500 });
+        res.status(result.connected ? 200 : 503).json({
+            connected: result.connected,
+            error: result.connected ? null : "Could not connect to local MongoDB."
+        });
+    } catch {
+        res.status(503).json({
+            connected: false,
+            error: "Could not connect to local MongoDB."
+        });
+    }
+});
+
+const FRONTEND_DIST_DIR = process.env.DOCUMIND_FRONTEND_DIST
+    ? path.resolve(process.env.DOCUMIND_FRONTEND_DIST)
+    : null;
+
+if (FRONTEND_DIST_DIR) {
+    app.use(express.static(FRONTEND_DIST_DIR));
+} else {
+    app.get("/", (req, res) => {
+        res.send("DocuMind Backend is running!");
+    });
+}
 
 app.get("/api/health", async (req, res) => {
     const dbConnected = mongoose.connection.readyState === 1;
@@ -324,6 +489,16 @@ app.post("/api/auth/register", async (req, res) => {
         });
 
     } catch (error) {
+        if (error && error.code === 13297) {
+            console.error(
+                `Database configuration error (MongoDB 13297): database name casing mismatch on "${mongoose.connection.name}". Expected "DocuMind".`
+            );
+            return res.status(500).json({
+                message:
+                    "Database configuration error: the configured database name does not match the existing local database casing. Please check DocuMind settings."
+            });
+        }
+
         console.error("Registration error:", error);
 
         res.status(500).json({
@@ -393,6 +568,16 @@ app.post("/api/auth/login", async (req, res) => {
         });
 
     } catch (error) {
+        if (error && error.code === 13297) {
+            console.error(
+                `Database configuration error (MongoDB 13297): database name casing mismatch on "${mongoose.connection.name}". Expected "DocuMind".`
+            );
+            return res.status(500).json({
+                message:
+                    "Database configuration error: the configured database name does not match the existing local database casing. Please check DocuMind settings."
+            });
+        }
+
         console.error("Login error:", error);
 
         res.status(500).json({
@@ -435,7 +620,12 @@ app.get("/api/documents/:id/file", authMiddleware, async (req, res) => {
             });
         }
 
-        const filePath = path.join(__dirname, "..", document.filePath);
+        const filePath = resolveDocumentPath(document.filePath);
+        if (!filePath) {
+            return res.status(400).json({
+                message: "Invalid document file path."
+            });
+        }
 
         res.sendFile(filePath, (error) => {
             if (error && !res.headersSent) {
@@ -473,14 +663,11 @@ app.delete("/api/documents/:id", authMiddleware, async (req, res) => {
             });
         }
 
-        // Resolve the stored file path and verify it stays strictly inside server/uploads
-        const uploadsDir = path.resolve(__dirname, "../uploads");
-        const resolvedFilePath = path.resolve(__dirname, "..", document.filePath || "");
-        const relativePath = path.relative(uploadsDir, resolvedFilePath);
+        // Resolve the stored file path and verify it stays strictly inside DOCUMENTS_DIR
+        const resolvedFilePath = resolveDocumentPath(document.filePath);
         const isInsideUploads =
-            Boolean(relativePath) &&
-            !relativePath.startsWith("..") &&
-            !path.isAbsolute(relativePath);
+            Boolean(resolvedFilePath) &&
+            isStrictlyInsideDir(DOCUMENTS_DIR, resolvedFilePath);
 
         if (!isInsideUploads) {
             return res.status(400).json({
@@ -542,7 +729,7 @@ app.post(
                 filename: req.file.filename,
                 originalName: req.file.originalname,
                 fileSize: req.file.size,
-                filePath: `uploads/${req.file.filename}`,
+                filePath: toStoredDocumentPath(req.file.filename),
                 extractedText: extractedText
             });
 
@@ -1715,14 +1902,129 @@ app.delete("/api/users/me/avatar", authMiddleware, async (req, res) => {
     }
 });
 
-const startServer = async () => {
-    await connectDB();
+if (FRONTEND_DIST_DIR) {
+    // SPA fallback for client-side routes (Express 5 regex syntax; excludes /api)
+    app.get(/^(?!\/api(?:\/|$)).*/, (_req, res) => {
+        res.sendFile(path.join(FRONTEND_DIST_DIR, "index.html"));
+    });
+}
 
-    app.listen(PORT, HOST, () => {
-        console.log(`Server running on http://${HOST}:${PORT}`);
-        preloadModel().catch((err) => {
-            console.error("DocuMind preload unexpected error:", err?.message || err);
-        });
+let activeHttpServer = null;
+let isShuttingDown = false;
+
+const shutdownServer = async () => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+
+    try {
+        if (activeHttpServer) {
+            await new Promise((resolve) => {
+                activeHttpServer.close(() => resolve());
+            });
+        }
+        if (mongoose.connection.readyState !== 0) {
+            await mongoose.connection.close();
+        }
+    } catch {
+        // Ignore shutdown errors during exit
+    } finally {
+        process.exit(0);
+    }
+};
+
+process.on("SIGTERM", shutdownServer);
+process.on("SIGINT", shutdownServer);
+
+if (process.parentPort) {
+    process.parentPort.on("message", (event) => {
+        const data = event?.data ?? event;
+        if (data && data.type === "shutdown") {
+            shutdownServer();
+        } else if (data && data.type === "retry-db") {
+            connectDB({ allowFailure: true, serverSelectionTimeoutMS: 3500 }).then((result) => {
+                try {
+                    process.parentPort.postMessage({
+                        type: "db-status",
+                        connected: result.connected,
+                        error: result.error
+                    });
+                } catch {
+                    // Ignore closed port
+                }
+            });
+        }
+    });
+}
+
+const startServer = async () => {
+    const moduleLoadMs = Date.now() - SERVER_ENTRY_TIME_MS;
+    const allowDegraded = process.env.DOCUMIND_ALLOW_DEGRADED_START === "true";
+    const dbResult = await connectDB({ allowFailure: allowDegraded });
+    const dbConnectMs = dbResult.durationMs ?? 0;
+
+    const listenPort = process.env.PORT !== undefined && process.env.PORT !== ""
+        ? Number(process.env.PORT)
+        : Number(PORT);
+
+    const listenStartMs = Date.now();
+    activeHttpServer = app.listen(listenPort, HOST, () => {
+        const listenMs = Date.now() - listenStartMs;
+        const backendTotalMs = Date.now() - SERVER_ENTRY_TIME_MS;
+        const address = activeHttpServer.address();
+        const actualPort = typeof address === "object" && address ? address.port : listenPort;
+        const origin = `http://${HOST}:${actualPort}`;
+        activeAllowedOrigins.add(origin);
+
+        console.log(
+            `[STARTUP_TIMING] backend moduleLoad=${moduleLoadMs}ms dbConnect=${dbConnectMs}ms listen=${listenMs}ms total=${backendTotalMs}ms`
+        );
+        console.log(`Server running on ${origin}`);
+
+        if (process.parentPort) {
+            try {
+                process.parentPort.postMessage({
+                    type: "ready",
+                    host: HOST,
+                    port: actualPort,
+                    url: origin,
+                    dbConnected: dbResult.connected,
+                    dbError: dbResult.error,
+                    timings: {
+                        moduleLoadMs,
+                        dbConnectMs,
+                        listenMs,
+                        backendTotalMs
+                    }
+                });
+            } catch {
+                // Ignore closed port
+            }
+        }
+
+        // Run nonessential Ollama model preload asynchronously in the background
+        // so it never blocks Express readiness or workspace opening.
+        if (dbResult.connected) {
+            setImmediate(() => {
+                preloadModel().catch((err) => {
+                    console.error("DocuMind preload unexpected error:", err?.message || err);
+                });
+            });
+        }
+    });
+
+    activeHttpServer.on("error", (err) => {
+        console.error("Server listen error:", err?.message || err);
+        if (process.parentPort) {
+            try {
+                process.parentPort.postMessage({
+                    type: "error",
+                    message: err?.message || "Failed to start local backend server."
+                });
+            } catch {
+                // Ignore closed port
+            }
+        }
+        process.exit(1);
     });
 };
 

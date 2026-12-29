@@ -1,11 +1,28 @@
 const fs = require('fs');
 const path = require('path');
-const { app, BrowserWindow, ipcMain, Menu, screen, shell } = require('electron');
+const { pathToFileURL } = require('url');
+const {
+  app,
+  BrowserWindow,
+  ipcMain,
+  Menu,
+  screen,
+  shell,
+  utilityProcess,
+} = require('electron');
+const {
+  createProductionPaths,
+  appendLog,
+  validateAndSanitizeEnv,
+  buildProductionBackendEnv,
+} = require('./productionConfig.cjs');
 
 const MIN_ZOOM_FACTOR = 0.67;
 const MAX_ZOOM_FACTOR = 2.0;
 
+const APP_BOOT_TIME_MS = Date.now();
 const APP_NAME = 'DocuMind';
+const IS_PACKAGED = app.isPackaged;
 const ALLOWED_DEV_ORIGINS = new Set([
   'http://localhost:5173',
   'http://127.0.0.1:5173',
@@ -26,12 +43,15 @@ function resolveValidatedDevUrl() {
 }
 
 const TARGET_DEV_URL = resolveValidatedDevUrl();
-const TARGET_ORIGIN = new URL(TARGET_DEV_URL).origin;
-const ICON_PATH = path.resolve(__dirname, '../logo.png');
+const STARTUP_HTML_PATH = path.join(__dirname, 'startup.html');
+const STARTUP_HTML_URL = pathToFileURL(STARTUP_HTML_PATH).href;
+const ICON_PATH = IS_PACKAGED
+  ? path.join(process.resourcesPath, 'logo.png')
+  : path.resolve(__dirname, '../logo.png');
 
 app.setName(APP_NAME);
 if (process.platform === 'win32') {
-  app.setAppUserModelId('com.documind.desktop');
+  app.setAppUserModelId('com.shoumil.documind');
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -41,6 +61,31 @@ if (!gotSingleInstanceLock) {
 }
 
 let mainWindow = null;
+let prodPaths = null;
+let backendProcess = null;
+let backendUrl = null;
+let activeOrigin = IS_PACKAGED ? null : new URL(TARGET_DEV_URL).origin;
+let isQuitting = false;
+let isStartingUp = false;
+
+function logMain(level, message) {
+  if (prodPaths?.mainLogFile) {
+    appendLog(prodPaths.mainLogFile, level, message);
+  } else {
+    console.log(`[DocuMind:${level}] ${message}`);
+  }
+}
+
+function isStartupSender(event) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (event.sender !== mainWindow.webContents) return false;
+  try {
+    const senderUrl = event.senderFrame?.url || event.sender.getURL();
+    return senderUrl === STARTUP_HTML_URL;
+  } catch {
+    return false;
+  }
+}
 
 function isTrustedSender(event) {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
@@ -49,7 +94,10 @@ function isTrustedSender(event) {
     const senderUrl = event.senderFrame?.url || event.sender.getURL();
     if (!senderUrl) return false;
     const origin = new URL(senderUrl).origin;
-    return origin === TARGET_ORIGIN || ALLOWED_DEV_ORIGINS.has(origin);
+    if (IS_PACKAGED) {
+      return Boolean(activeOrigin) && origin === activeOrigin;
+    }
+    return origin === activeOrigin || ALLOWED_DEV_ORIGINS.has(origin);
   } catch {
     return false;
   }
@@ -59,6 +107,19 @@ function clampZoomFactor(value) {
   const num = Number(value);
   if (!Number.isFinite(num)) return null;
   return Math.min(MAX_ZOOM_FACTOR, Math.max(MIN_ZOOM_FACTOR, num));
+}
+
+function sendStartupStatus(payload) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    const logoUrl = fs.existsSync(ICON_PATH) ? pathToFileURL(ICON_PATH).href : null;
+    mainWindow.webContents.send('documind:startup-status', {
+      logoUrl,
+      ...payload,
+    });
+  } catch {
+    // Ignore if window navigated away
+  }
 }
 
 function registerDesktopIpcHandlers() {
@@ -88,15 +149,41 @@ function registerDesktopIpcHandlers() {
     mainWindow.setFullScreen(next);
     return next;
   });
+
+  ipcMain.handle('documind:startup-retry', (event) => {
+    if (!IS_PACKAGED || !isStartupSender(event)) return false;
+    runProductionStartup().catch((err) => {
+      logMain('ERROR', `Startup retry failed: ${err?.message || err}`);
+    });
+    return true;
+  });
+
+  ipcMain.handle('documind:startup-continue', (event) => {
+    if (!IS_PACKAGED || !isStartupSender(event) || !backendUrl) return false;
+    openWorkspaceUrl(backendUrl);
+    return true;
+  });
+
+  ipcMain.handle('documind:startup-open-logs', async (event) => {
+    if (!IS_PACKAGED || !isStartupSender(event) || !prodPaths?.logsDir) return false;
+    await shell.openPath(prodPaths.logsDir);
+    return true;
+  });
 }
 
 function isAllowedExternalUrl(rawUrl) {
   try {
     const parsed = new URL(rawUrl);
-    return (
-      ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol) &&
-      !ALLOWED_DEV_ORIGINS.has(parsed.origin)
-    );
+    if (!ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol)) {
+      return false;
+    }
+    if (activeOrigin && parsed.origin === activeOrigin) {
+      return false;
+    }
+    if (!IS_PACKAGED && ALLOWED_DEV_ORIGINS.has(parsed.origin)) {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -113,9 +200,12 @@ function escapeHtml(value) {
 
 function buildLoadErrorDataUrl(errorDescription, validatedUrl) {
   const safeMsg = escapeHtml(
-    errorDescription || 'The DocuMind frontend server could not be reached.'
+    errorDescription || 'The DocuMind workspace could not be loaded.'
   );
   const safeUrl = escapeHtml(validatedUrl);
+  const devHint = IS_PACKAGED
+    ? 'Please restart DocuMind and check the local logs if the problem persists.'
+    : `Expected development server at <code>${safeUrl}</code>. Start the workspace using <code>npm run desktop:dev</code>.`;
 
   const html = `<!doctype html>
 <html lang="en">
@@ -144,17 +234,8 @@ function buildLoadErrorDataUrl(errorDescription, validatedUrl) {
         background: #16161A;
         border: 1px solid rgba(255, 255, 255, 0.12);
       }
-      h1 {
-        margin: 0 0 10px;
-        font-size: 20px;
-        font-weight: 600;
-      }
-      p {
-        margin: 0 0 16px;
-        font-size: 14px;
-        line-height: 1.55;
-        color: #A1A1AA;
-      }
+      h1 { margin: 0 0 10px; font-size: 20px; font-weight: 600; }
+      p { margin: 0 0 16px; font-size: 14px; line-height: 1.55; color: #A1A1AA; }
       code {
         display: inline-block;
         padding: 2px 7px;
@@ -174,16 +255,14 @@ function buildLoadErrorDataUrl(errorDescription, validatedUrl) {
         font-size: 14px;
         font-weight: 600;
       }
-      .btn:hover {
-        background: #9E95FB;
-      }
+      .btn:hover { background: #9E95FB; }
     </style>
   </head>
   <body>
     <main class="card">
       <h1>Unable to load DocuMind</h1>
       <p>${safeMsg}</p>
-      <p>Expected development server at <code>${safeUrl}</code>. Start the workspace using <code>npm run desktop:dev</code>.</p>
+      <p>${devHint}</p>
       <a class="btn" href="${safeUrl}">Retry connection</a>
     </main>
   </body>
@@ -200,6 +279,342 @@ function getWindowDimensions() {
   const minHeight = Math.min(650, workAreaSize.height);
 
   return { width, height, minWidth, minHeight };
+}
+
+function openWorkspaceUrl(targetUrl) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  activeOrigin = new URL(targetUrl).origin;
+  mainWindow.loadURL(targetUrl).catch((err) => {
+    logMain('ERROR', `Failed to load workspace URL: ${err?.message || err}`);
+  });
+}
+
+const BACKEND_STARTUP_TIMEOUT_MS = 25000;
+
+async function startProductionBackend() {
+  if (backendProcess && backendUrl) {
+    return { url: backendUrl };
+  }
+
+  // Clean up any stale failed process before retrying
+  if (backendProcess) {
+    await stopOwnedBackend();
+  }
+
+  const serverEntry = path.join(
+    process.resourcesPath,
+    'server',
+    'src',
+    'server.js'
+  );
+  const frontendDistDir = path.join(process.resourcesPath, 'dist');
+
+  if (!fs.existsSync(serverEntry)) {
+    throw new Error('Packaged backend entry file was not found.');
+  }
+  if (!fs.existsSync(path.join(frontendDistDir, 'index.html'))) {
+    throw new Error('Packaged frontend build was not found.');
+  }
+
+  const envStartMs = Date.now();
+  const rawEnv = await buildProductionBackendEnv(prodPaths, { frontendDistDir });
+  const env = validateAndSanitizeEnv(rawEnv, prodPaths.mainLogFile);
+  const envBuildMs = Date.now() - envStartMs;
+
+  const forkStartMs = Date.now();
+  logMain('INFO', `Launching DocuMind backend via utilityProcess... (envBuild=${envBuildMs}ms)`);
+
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = utilityProcess.fork(serverEntry, [], {
+        cwd: path.join(process.resourcesPath, 'server'),
+        env,
+        stdio: 'pipe',
+        serviceName: 'DocuMind Backend',
+      });
+    } catch (forkErr) {
+      logMain(
+        'ERROR',
+        `utilityProcess.fork failed: ${forkErr?.name || 'Error'}: ${forkErr?.message || forkErr}`
+      );
+      reject(forkErr);
+      return;
+    }
+
+    backendProcess = child;
+    let settled = false;
+
+    const failAndCleanup = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      if (backendProcess === child) {
+        stopOwnedBackend().catch(() => {});
+      }
+      reject(err);
+    };
+
+    const timeout = setTimeout(() => {
+      logMain('ERROR', `Backend startup timed out after ${BACKEND_STARTUP_TIMEOUT_MS}ms.`);
+      failAndCleanup(new Error('Timed out while starting the local backend service.'));
+    }, BACKEND_STARTUP_TIMEOUT_MS);
+
+    if (child.stdout) {
+      child.stdout.on('data', (chunk) => {
+        appendLog(prodPaths.backendLogFile, 'INFO', chunk.toString('utf8'));
+      });
+    }
+    if (child.stderr) {
+      child.stderr.on('data', (chunk) => {
+        appendLog(prodPaths.backendLogFile, 'ERROR', chunk.toString('utf8'));
+      });
+    }
+
+    child.on('message', (msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'ready' && msg.url && !settled) {
+        settled = true;
+        clearTimeout(timeout);
+        backendUrl = msg.url;
+        activeOrigin = new URL(msg.url).origin;
+        const spawnToReadyMs = Date.now() - forkStartMs;
+        logMain(
+          'INFO',
+          `[STARTUP_TIMING] envBuild=${envBuildMs}ms spawnToReady=${spawnToReadyMs}ms dbConnected=${Boolean(msg.dbConnected)} backend=${JSON.stringify(msg.timings || {})}`
+        );
+        logMain(
+          'INFO',
+          `Backend ready at ${backendUrl} (dbConnected=${Boolean(msg.dbConnected)})`
+        );
+        resolve(msg);
+      } else if (msg.type === 'error' && !settled) {
+        failAndCleanup(new Error(msg.message || 'Backend failed to start.'));
+      }
+    });
+
+    child.on('exit', (code) => {
+      logMain('INFO', `Backend process exited with code ${code}`);
+      if (backendProcess === child) {
+        backendProcess = null;
+        backendUrl = null;
+      }
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        reject(new Error(`Backend service exited unexpectedly (code ${code}).`));
+      }
+    });
+  });
+}
+
+function stopOwnedBackend() {
+  const child = backendProcess;
+  if (!child) return Promise.resolve();
+  backendProcess = null;
+  backendUrl = null;
+
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(killTimer);
+      resolve();
+    };
+
+    const killTimer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // Already exited
+      }
+      finish();
+    }, 2500);
+
+    child.once('exit', finish);
+
+    try {
+      child.postMessage({ type: 'shutdown' });
+    } catch {
+      try {
+        child.kill();
+      } catch {
+        // Already exited
+      }
+      finish();
+    }
+  });
+}
+
+async function fetchDependencyStatus(baseUrl) {
+  const response = await fetch(`${baseUrl}/api/system/dependencies`, {
+    signal: AbortSignal.timeout(6000),
+  });
+  if (!response.ok) {
+    throw new Error('Could not check local service readiness.');
+  }
+  return response.json();
+}
+
+async function retryDatabaseConnection(baseUrl) {
+  try {
+    await fetch(`${baseUrl}/api/system/retry-db`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(6000),
+    });
+  } catch {
+    // Handled by subsequent dependency check
+  }
+}
+
+function buildDependencyItems(deps) {
+  const items = [];
+  items.push({
+    status: deps.database?.connected ? 'ok' : 'err',
+    label: 'Local Database (MongoDB)',
+    detail: deps.database?.connected
+      ? 'Connected and ready.'
+      : 'MongoDB is not running on this computer. Start MongoDB and click Retry.',
+  });
+
+  items.push({
+    status: deps.ollama?.reachable ? 'ok' : 'err',
+    label: 'Local AI Service (Ollama)',
+    detail: deps.ollama?.reachable
+      ? 'Connected and ready.'
+      : 'Ollama is not running on this computer. Open Ollama and click Retry.',
+  });
+
+  if (deps.ollama?.reachable) {
+    const llm = deps.models?.llm;
+    items.push({
+      status: llm?.available ? 'ok' : 'err',
+      label: `Text Model (${llm?.name || 'LLM'})`,
+      detail: llm?.available
+        ? 'Installed and ready.'
+        : `Missing locally. Install it with: ollama pull ${llm?.name}`,
+    });
+
+    const emb = deps.models?.embedding;
+    items.push({
+      status: emb?.available ? 'ok' : 'err',
+      label: `Embedding Model (${emb?.name || 'Embeddings'})`,
+      detail: emb?.available
+        ? 'Installed and ready.'
+        : `Missing locally. Install it with: ollama pull ${emb?.name}`,
+    });
+
+    const vis = deps.models?.vision;
+    items.push({
+      status: vis?.available ? 'ok' : 'warn',
+      label: `Vision Model (${vis?.name || 'Vision'}) — optional`,
+      detail: vis?.available
+        ? 'Installed and ready for image analysis.'
+        : 'Not installed. General text and PDF chat still work; install it later for image analysis.',
+    });
+  }
+
+  return items;
+}
+
+async function fetchFastReadiness(baseUrl) {
+  const startMs = Date.now();
+  const response = await fetch(`${baseUrl}/api/ready`, {
+    signal: AbortSignal.timeout(3000),
+  });
+  const data = await response.json().catch(() => ({}));
+  return {
+    ready: Boolean(response.ok && data.ready),
+    dbConnected: Boolean(data.database?.connected),
+    dbName: data.database?.name || null,
+    durationMs: Date.now() - startMs,
+  };
+}
+
+async function runProductionStartup() {
+  if (isStartingUp) return;
+  isStartingUp = true;
+
+  try {
+    sendStartupStatus({ kind: 'loading', message: 'Starting DocuMind...' });
+    let backendMsg = null;
+    if (!backendUrl) {
+      sendStartupStatus({ kind: 'loading', message: 'Preparing your workspace...' });
+      backendMsg = await startProductionBackend();
+    }
+
+    sendStartupStatus({ kind: 'loading', message: 'Connecting to local database...' });
+    let readyState = await fetchFastReadiness(backendUrl);
+    logMain(
+      'INFO',
+      `[STARTUP_TIMING] readyCheck=${readyState.durationMs}ms dbConnected=${readyState.dbConnected} dbName=${readyState.dbName || 'none'}`
+    );
+
+    if (!readyState.dbConnected) {
+      await retryDatabaseConnection(backendUrl);
+      readyState = await fetchFastReadiness(backendUrl);
+    }
+
+    if (readyState.dbConnected) {
+      sendStartupStatus({ kind: 'loading', message: 'Opening your workspace...' });
+      const openStartMs = Date.now();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.once('did-finish-load', () => {
+          const loadMs = Date.now() - openStartMs;
+          const totalMs = Date.now() - APP_BOOT_TIME_MS;
+          logMain(
+            'INFO',
+            `[STARTUP_TIMING] workspaceLoad=${loadMs}ms totalStartup=${totalMs}ms`
+          );
+        });
+      }
+      openWorkspaceUrl(backendUrl);
+
+      // Run non-blocking dependency diagnostics in the background without delaying workspace open
+      fetchDependencyStatus(backendUrl)
+        .then((deps) => {
+          logMain(
+            'INFO',
+            `Background dependency check: ollama=${Boolean(deps?.ollama?.reachable)} missingRequired=${(deps?.missingRequired || []).join(',') || 'none'} missingOptional=${(deps?.missingOptional || []).join(',') || 'none'}`
+          );
+        })
+        .catch(() => {});
+      return;
+    }
+
+    // Only block on startup screen when MongoDB itself is unavailable
+    let deps = {
+      database: { connected: false },
+      ollama: { reachable: false },
+      models: {},
+    };
+    try {
+      deps = await fetchDependencyStatus(backendUrl);
+    } catch {
+      // Keep fallback dependency object
+    }
+
+    sendStartupStatus({
+      kind: 'error',
+      title: 'Local database required',
+      message:
+        'DocuMind needs MongoDB running locally to store your account, documents, and chats.',
+      items: buildDependencyItems(deps),
+      allowContinue: false,
+    });
+  } catch (err) {
+    logMain('ERROR', `Production startup error: ${err?.message || err}`);
+    sendStartupStatus({
+      kind: 'error',
+      title: 'Unable to start DocuMind',
+      message: err?.message || 'An unexpected error occurred while starting local services.',
+      items: [],
+      allowContinue: false,
+    });
+  } finally {
+    isStartingUp = false;
+  }
 }
 
 function createMainWindow() {
@@ -226,11 +641,10 @@ function createMainWindow() {
       nodeIntegration: false,
       sandbox: true,
       webSecurity: true,
-      devTools: !app.isPackaged,
+      devTools: !IS_PACKAGED,
     },
   });
 
-  // Remove the default application menu bar cleanly
   Menu.setApplicationMenu(null);
   win.setMenuBarVisibility(false);
 
@@ -240,11 +654,14 @@ function createMainWindow() {
     }
   });
 
-  // Restrict main-frame navigation strictly to the local DocuMind origin
+  // Restrict main-frame navigation strictly to our local origin (and startup file in production)
   win.webContents.on('will-navigate', (event, navigationUrl) => {
     try {
+      if (IS_PACKAGED && navigationUrl === STARTUP_HTML_URL) {
+        return;
+      }
       const parsed = new URL(navigationUrl);
-      if (parsed.origin === TARGET_ORIGIN) {
+      if (activeOrigin && parsed.origin === activeOrigin) {
         return;
       }
       event.preventDefault();
@@ -256,7 +673,6 @@ function createMainWindow() {
     }
   });
 
-  // Block unexpected popup windows; open safe http/https links in the OS browser
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (isAllowedExternalUrl(url)) {
       shell.openExternal(url).catch(() => {});
@@ -267,14 +683,11 @@ function createMainWindow() {
   win.webContents.on(
     'did-fail-load',
     (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
-      if (!isMainFrame || errorCode === -3) {
-        return;
-      }
-      if (String(validatedURL || '').startsWith('data:')) {
-        return;
-      }
+      if (!isMainFrame || errorCode === -3) return;
+      if (String(validatedURL || '').startsWith('data:')) return;
+      const retryUrl = IS_PACKAGED ? backendUrl || STARTUP_HTML_URL : TARGET_DEV_URL;
       win
-        .loadURL(buildLoadErrorDataUrl(errorDescription, TARGET_DEV_URL))
+        .loadURL(buildLoadErrorDataUrl(errorDescription, retryUrl))
         .then(() => {
           if (!win.isDestroyed() && !win.isVisible()) {
             win.show();
@@ -284,7 +697,6 @@ function createMainWindow() {
     }
   );
 
-  // Keep pinch visual zoom locked once; application zoom is controlled cleanly via webContents.setZoomFactor
   win.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
 
   win.on('enter-full-screen', () => {
@@ -305,8 +717,21 @@ function createMainWindow() {
     }
   });
 
-  win.loadURL(TARGET_DEV_URL).catch(() => {});
   mainWindow = win;
+
+  if (IS_PACKAGED) {
+    win
+      .loadFile(STARTUP_HTML_PATH)
+      .then(() => {
+        runProductionStartup();
+      })
+      .catch((err) => {
+        logMain('ERROR', `Failed to load startup screen: ${err?.message || err}`);
+      });
+  } else {
+    win.loadURL(TARGET_DEV_URL).catch(() => {});
+  }
+
   return win;
 }
 
@@ -325,7 +750,21 @@ app.on('second-instance', () => {
   }
 });
 
+app.on('before-quit', (event) => {
+  if (isQuitting || !backendProcess) return;
+  event.preventDefault();
+  isQuitting = true;
+  stopOwnedBackend().finally(() => {
+    app.quit();
+  });
+});
+
 app.whenReady().then(() => {
+  if (IS_PACKAGED) {
+    prodPaths = createProductionPaths(app.getPath('userData'));
+    logMain('INFO', `Starting ${APP_NAME} v${app.getVersion()} (packaged)`);
+  }
+
   registerDesktopIpcHandlers();
   createMainWindow();
 

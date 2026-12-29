@@ -21,5 +21,19 @@ contextBridge.exposeInMainWorld(
         ipcRenderer.removeListener('documind:fullscreen-changed', listener);
       };
     },
+    // Narrowly scoped startup screen actions (validated in main process)
+    retryStartup: () => ipcRenderer.invoke('documind:startup-retry'),
+    continueStartup: () => ipcRenderer.invoke('documind:startup-continue'),
+    openLogs: () => ipcRenderer.invoke('documind:startup-open-logs'),
+    onStartupStatus: (callback) => {
+      if (typeof callback !== 'function') {
+        return () => {};
+      }
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('documind:startup-status', listener);
+      return () => {
+        ipcRenderer.removeListener('documind:startup-status', listener);
+      };
+    },
   })
 );

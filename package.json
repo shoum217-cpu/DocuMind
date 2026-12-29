@@ -2,6 +2,8 @@
   "name": "documind-study-workspace",
   "private": true,
   "version": "0.1.0",
+  "author": "Shoumil Mandal",
+  "description": "DocuMind — Offline AI-powered study workspace",
   "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
@@ -11,7 +13,10 @@
     "desktop:dev": "node electron/dev-launcher.cjs",
     "desktop:frontend": "vite --host 127.0.0.1 --port 5173 --strictPort",
     "desktop:backend": "npm --prefix server start",
-    "desktop:electron": "wait-on -t 30000 http-get://localhost:5000/api/health http-get://localhost:5173 && electron ."
+    "desktop:electron": "wait-on -t 30000 http-get://localhost:5000/api/health http-get://localhost:5173 && electron .",
+    "desktop:build": "vite build",
+    "desktop:pack": "npm run desktop:build && node scripts/package-windows.cjs --dir",
+    "desktop:dist": "npm run desktop:build && node scripts/package-windows.cjs --dist"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",
@@ -26,6 +31,7 @@
     "@vitejs/plugin-react": "^4.5.0",
     "concurrently": "^10.1.0",
     "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "vite": "^6.3.5",
     "wait-on": "^9.5.1"
   }
