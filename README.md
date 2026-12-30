@@ -2,21 +2,81 @@
 
 **Learn anywhere. Stay offline.**
 
-DocuMind is a local AI study assistant for students that runs either in the browser (Vite) or as an Electron desktop app from the same codebase. Upload lecture slides, textbook chapters or notes exported as searchable PDFs—and attach images for visual analysis—then ask questions, review explanations and turn the material into study aids. After setup and model downloads, DocuMind can run offline when MongoDB and Ollama are both running on your machine.
+Turn a lecture PDF into a practice quiz, paste a screenshot of a problem, or ask how a diagram relates to your notes. DocuMind runs the AI on your computer and saves your study sessions locally.
 
-[Quick start](#quick-start) · [First study session](#first-study-session) · [Architecture](#architecture) · [Code map](#code-map) · [API](#api) · [Performance](#performance) · [Data and backups](#data-and-backups) · [Troubleshooting](#troubleshooting)
+[Windows releases](https://github.com/shoum217-cpu/DocuMind/releases) · [Installation](#install-on-windows) · [First study session](#first-study-session) · [Run from source](#quick-start) · [Architecture](#architecture) · [API](#api) · [Troubleshooting](#troubleshooting)
+
+## Install on Windows
+
+**Windows x64 · v1.0.0-rc.1 · Release candidate**
+
+1. Open [GitHub Releases](https://github.com/shoum217-cpu/DocuMind/releases). When the release candidate is available, select **DocuMind-Setup.exe** under **Assets**. The source archives are for developers. This test build is unsigned.
+2. Run the installer and launch DocuMind. The first-time wizard checks for MongoDB, Ollama and the required models. If everything is ready, the app can skip the wizard.
+3. Follow the prompts to install missing components. MongoDB stores your workspace and Ollama runs the models. You don't need Node.js, a terminal or a manually created database.
+4. Download the chat and document models (about 2.8 GB combined). Add the optional vision model (about 3.2 GB more) to study screenshots. These estimates exclude the app and supporting software.
+5. Create a local account or sign in on the same computer. Open **Settings → System & AI Models** to check services or add vision later.
+
+**When do I need internet?** Connect for installation and any missing downloads. After setup, keep MongoDB and Ollama running locally to study offline. The installed app starts its own backend.
+
+**Where does my work go?** With the default configuration, each computer has its own database and files. Creating an account on another computer does not sync your chats. See [Data and backups](#data-and-backups) before moving devices.
 
 ## What you can do
 
-- **Study a PDF in context.** Ask about a definition, compare topics or follow up on a previous answer.
-- **Prepare for exams.** Request summaries, revision notes, flashcards and practice quizzes. Save useful responses under Study Materials.
-- **Organize your work.** Reopen chats, pin important conversations and manage uploaded documents.
-- **Keep separate workspaces.** Each account has its own documents, chats, searchable passages and saved materials.
+| Start with | Try asking |
+| --- | --- |
+| A topic | “Explain recursion using a stack of function calls.” |
+| A searchable PDF | “Use only this chapter to make five flashcards.” |
+| A screenshot | “Read this equation and explain the first step.” |
+| A PDF and a screenshot | “Which formula in my notes applies to this problem? Show the substitution.” |
 
-> **How local mode works**  
-> The browser talks to a local Express server. MongoDB stores account and study data, and Ollama runs both AI models. Keep these services running while you study. Local accounts control access through the app. Anyone with direct access to the database or upload directory may still be able to read the underlying data.
+Paste a screenshot with **Ctrl+V**, drag it into chat or use the **+** menu. Stop a response, retry a question, pin a conversation or save a useful explanation under **Study Materials**.
 
-## What runs on your computer
+## Choose a branch
+
+| Source | Purpose |
+| --- | --- |
+| [main](https://github.com/shoum217-cpu/DocuMind/tree/main) | Browser development with React and Vite |
+| [feature/desktop-app](https://github.com/shoum217-cpu/DocuMind/tree/feature/desktop-app) | Electron development |
+| [feature/desktop-packaging](https://github.com/shoum217-cpu/DocuMind/tree/feature/desktop-packaging) | Windows setup wizard, desktop development and installer builds |
+
+## First study session
+
+1. Choose a PDF with selectable text. Attach it with the **+** button and wait for processing to finish.
+2. Ask a specific question, such as “What are the three main arguments in this chapter? Use only the PDF.”
+3. Follow up with “Explain the second argument using a practical example.”
+4. Try “Create five multiple-choice questions. Put the answer key at the end so I can test myself.”
+5. Use **Copy** to copy a reply, or open its **⋯** menu and choose **Retry** to ask the original question again.
+6. Save a useful answer under **Study Materials** and reopen the conversation from **Chat History**.
+
+For a strict reading of the source, include **“Use only the PDF”** in your question. Otherwise, DocuMind may add a section titled **General Explanation (Outside the Document)**. Verify important facts and calculations against the source, especially when an answer draws on selected passages.
+
+### Try a study workflow
+
+Suppose you attach a chapter about database normalization. Start with a question you can verify against the text, then ask for progressively more active practice.
+
+| Goal | Prompt |
+| --- | --- |
+| Understand | “Using only this chapter, explain why repeated data can cause update anomalies.” |
+| Compare | “Compare 1NF, 2NF and 3NF in a table. Indicate which forms the chapter actually covers.” |
+| Apply | “Give me a small example table that violates 2NF. Label any example you create yourself.” |
+| Revise | “Turn the definitions into six flashcards. Put one idea on each card.” |
+| Test yourself | “Ask one question at a time. Wait for my answer before showing the explanation.” |
+| Check evidence | “Which of your claims are directly supported by the attached text? Quote a short supporting phrase for each.” |
+
+**When a reply misses something**, name the chapter, term or example you want. This changes which passages the app searches for. Retry repeats the question, so it may return a similar answer if the same evidence is supplied.
+
+## Quick start
+
+### Run from source
+
+The following commands target the Windows packaging branch. For a fresh checkout, run
+
+```sh
+git clone --branch feature/desktop-packaging https://github.com/shoum217-cpu/DocuMind.git
+cd DocuMind
+```
+
+### Local development services
 
 | Component | Default location | When it is needed |
 | --- | --- | --- |
@@ -27,7 +87,7 @@ DocuMind is a local AI study assistant for students that runs either in the brow
 
 **First installation** needs internet access for dependencies and model downloads. **Later sessions** only require the installed software, local services and saved model files. You can close the internet connection while keeping the local network interfaces active. Opening a previously cached browser tab alone will not start these services.
 
-## Quick start
+
 
 ### 1. Install prerequisites
 
@@ -40,11 +100,10 @@ npm ci
 npm ci --prefix server
 ollama pull qwen3:4b-instruct-2507-q4_K_M
 ollama pull nomic-embed-text
-ollama pull qwen2.5vl:3b
 ollama list
 ```
 
-All three models should appear in the list. If the Ollama app is not already running, start `ollama serve` in a separate terminal. (The older `qwen3:4b` tag is only needed if you intentionally roll back `LLM_MODEL`.)
+For image support, also run `ollama pull qwen2.5vl:3b`. If the Ollama app is not already running, start `ollama serve` in a separate terminal. (The older `qwen3:4b` tag is only needed if you intentionally roll back `LLM_MODEL`.)
 
 Run `node --version` and `npm --version` in the same terminal you use to start the app. The two `npm ci` commands expect a matching lockfile in each package directory and replace that directory's installed dependencies. If a lockfile is missing, run `npm install` in the affected directory and review the generated lockfile.
 
@@ -73,7 +132,7 @@ EMBEDDING_MODEL=nomic-embed-text
 AI_PRELOAD=true
 JWT_SECRET=replace_with_generated_value
 JWT_EXPIRES_IN=30d
-MONGO_URI=mongodb://127.0.0.1:27017/documind
+MONGO_URI=mongodb://127.0.0.1:27017/DocuMind
 ```
 
 `MONGO_URI` is the database setting read by the server. If you already have a local DocuMind database, keep its existing URI. Both JWT settings are required at startup.
@@ -145,31 +204,18 @@ Start MongoDB and Ollama, then run either `npm run desktop:dev` (Electron) or th
 
 To stop the development servers, press **Ctrl+C** in the project terminal(s). MongoDB and Ollama may continue running as separate background services.
 
-## First study session
+### Build the Windows installer
 
-1. Choose a PDF with selectable text. Attach it with the **+** button and wait for processing to finish.
-2. Ask a specific question, such as “What are the three main arguments in this chapter? Use only the PDF.”
-3. Follow up with “Explain the second argument using a practical example.”
-4. Try “Create five multiple-choice questions. Put the answer key at the end so I can test myself.”
-5. Use **Copy** to copy a reply, or open its **⋯** menu and choose **Retry** to ask the original question again.
-6. Save a useful answer under **Study Materials** and reopen the conversation from **Chat History**.
+Close any running copy of DocuMind before packaging. Run these commands from the repository root as needed.
 
-For a strict reading of the source, include **“Use only the PDF”** in your question. Otherwise, DocuMind may add a section titled **General Explanation (Outside the Document)**. Verify important facts and calculations against the source, especially when an answer draws on selected passages.
-
-### Try a study workflow
-
-Suppose you attach a chapter about database normalization. Start with a question you can verify against the text, then ask for progressively more active practice.
-
-| Goal | Prompt |
+| Command | Result |
 | --- | --- |
-| Understand | “Using only this chapter, explain why repeated data can cause update anomalies.” |
-| Compare | “Compare 1NF, 2NF and 3NF in a table. Indicate which forms the chapter actually covers.” |
-| Apply | “Give me a small example table that violates 2NF. Label any example you create yourself.” |
-| Revise | “Turn the definitions into six flashcards. Put one idea on each card.” |
-| Test yourself | “Ask one question at a time. Wait for my answer before showing the explanation.” |
-| Check evidence | “Which of your claims are directly supported by the attached text? Quote a short supporting phrase for each.” |
+| `npm run desktop:setup-preview` | Preview the first-time wizard with simulated dependencies |
+| `node scripts/test-setup-wizard.cjs` | Run the setup simulations |
+| `npm run desktop:pack` | Build the unpacked app in `release/win-unpacked/` |
+| `npm run desktop:dist` | Build the Windows installer at `release/DocuMind-Setup.exe` |
 
-**When a reply misses something**, name the chapter, term or example you want. This changes which passages the app searches for. Retry repeats the question, so it may return a similar answer if the same evidence is supplied.
+Test the installer on a clean Windows machine before distributing it. Keep the unpacked executable with its runtime files. Share the installer as a release asset.
 
 ## Architecture
 
@@ -376,6 +422,8 @@ A length stop can trigger one continuation attempt. That second request takes ad
 
 ## Data and backups
 
+Local accounts control access through the app. Someone with direct access to the database or files may still be able to read them. For the installed Windows app, include the DocuMind user data folder under `%APPDATA%` and any custom storage paths. The `server/uploads/` path below applies to development.
+
 Back up both MongoDB and the files it references before moving machines or changing ownership records.
 
 1. Pause uploads and edits. Record the database name and model tags.
@@ -408,3 +456,10 @@ Use disposable accounts and synthetic files for these checks. They describe expe
 - Open a saved chat after refreshing the browser and confirm its PDF still loads.
 - Use two test accounts. Upload a sample PDF under account A, then confirm account B cannot list, open, update or delete A's records or use A's PDF for Q&A.
 - To check offline operation after setup, disconnect from the internet while leaving local services running. Upload a searchable PDF containing a made-up fact, such as “The Cedar Lab sample is stored in cabinet B4.” Ask where it is stored, then ask for a detail the PDF does not give. Check that DocuMind returns B4 for the first question and does not invent an answer to the second. Save a flashcard and reload to confirm it persists.
+
+
+## Creator
+
+Built by **Shoumil Mandal (Shoum)**.
+
+[Portfolio](https://itsmeshoum.vercel.app/) · [GitHub](https://github.com/shoum217-cpu) · [LinkedIn](https://www.linkedin.com/in/shoumil-mandal-742750379/)
